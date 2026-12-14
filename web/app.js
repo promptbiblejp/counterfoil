@@ -1,0 +1,277 @@
+// Counterfoil dashboard. Read-only: it holds no key and sends no transaction.
+// Everything shown here is read from the public Soroban RPC, and the audit is
+// recomputed in this browser with the same code the CLI verifier uses.
+import { TESTNET, readDeposits, readBookings, audit, depositAddress, hex, unhex } from "../tools/core.mjs";
+
+const sdk = window.StellarSdk;
+const $ = (id) => document.getElementById(id);
+const STATUS = ["Open", "Partial", "Paid", "Overpaid", "Cancelled"];
+const EXPLORER = "https://stellar.expert/explorer/testnet";
+
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+
+const short = (s, n = 6) => (s.length > n * 2 + 1 ? `${s.slice(0, n)}…${s.slice(-n)}` : s);
+const u64 = (n) => sdk.nativeToScVal(BigInt(n), { type: "u64" });
+
+function fmt(v, decimals) {
+  const neg = BigInt(v) < 0n;
+  const s = (neg ? -BigInt(v) : BigInt(v)).toString().padStart(decimals + 1, "0");
+  const whole = s.slice(0, s.length - decimals).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const frac = decimals ? s.slice(-decimals).replace(/0+$/, "") : "";
+  return (neg ? "-" : "") + whole + (frac ? "." + frac : "");
+}
+
+let cfg, server;
+const tokenInfo = new Map();
+
+// Simulate a read-only contract call. Nothing is signed or sent.
+const VIEWER = new sdk.Account("GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF", "0");
+async function view(contractId, method, ...args) {
+  const tx = new sdk.TransactionBuilder(VIEWER, { fee: "100", networkPassphrase: cfg.passphrase })
+    .addOperation(new sdk.Contract(contractId).call(method, ...args))
+    .setTimeout(30)
+    .build();
+  const sim = await server.simulateTransaction(tx);
+  if (sim.error) throw new Error(sim.error);
+  return sdk.scValToNative(sim.result.retval);
+}
+
+async function token(id) {
+  if (!tokenInfo.has(id)) {
+    const [symbol, decimals] = await Promise.all([view(id, "symbol"), view(id, "decimals")]);
+    tokenInfo.set(id, { symbol: symbol === "native" ? "XLM" : symbol, decimals: Number(decimals) });
+  }
+  return tokenInfo.get(id);
+}
+
+function copyButton(text, label = "Copy") {
+  const b = h("button", { class: "ghost", type: "button" }, label);
+  b.addEventListener("click", async () => {
+    await navigator.clipboard.writeText(text);
+    b.textContent = "Copied";
+    setTimeout(() => (b.textContent = label), 1200);
+  });
+  return b;
+}
+
+function qr(text) {
+  const q = window.qrcode(0, "M");
+  q.addData(text);
+  q.make();
+  const box = h("div", { class: "qr", role: "img", "aria-label": "QR code of the deposit address" });
+  box.innerHTML = q.createSvgTag({ cellSize: 3, margin: 2, scalable: true });
+  return box;
+}
+
+function dueText(dueLedger, latest) {
+  const secs = (dueLedger - latest) * 5;
+  const days = Math.abs(secs) / 86400;
+  const span = days >= 1 ? `${days.toFixed(1)} days` : `${Math.round(Math.abs(secs) / 3600)} h`;
+  return secs >= 0 ? `due in about ${span}` : `was due about ${span} ago`;
+}
+
+function invoiceCard(inv, ctx) {
+  const t = ctx.tokens.get(inv.token);
+  const addr = depositAddress(sdk, cfg.contractId, inv.id);
+  const status = STATUS[inv.status];
+  const left = inv.amount - inv.paid;
+  const pct = Math.min(100, Number((inv.paid * 100n) / inv.amount));
+  const payments = ctx.bookings.filter((b) => b.matched && b.invoiceId === inv.id);
+  const waiting = ctx.pending.filter((d) => d.invoiceId === inv.id);
+  const cli = `stellar contract invoke --id ${inv.token} --source <you> --network testnet --send=yes -- transfer --from <you> --to ${addr} --amount ${left > 0n ? left : inv.amount}`;
+
+  return h(
+    "article",
+    { class: `ticket s-${status.toLowerCase()}` },
+    h(
+      "div",
+      { class: "stub" },
+      h("div", { class: "no" }, "No. ", h("b", {}, String(inv.id).padStart(4, "0"))),
+      h("div", { class: `pill ${status.toLowerCase()}` }, status),
+      h("div", { class: "amount" }, fmt(inv.amount, t.decimals), h("span", {}, ` ${t.symbol}`)),
+      h("div", { class: "bar", "aria-hidden": "true" }, h("i", { style: `width:${pct}%` })),
+      h(
+        "dl",
+        {},
+        h("dt", {}, "Paid"),
+        h("dd", {}, `${fmt(inv.paid, t.decimals)} ${t.symbol}`),
+        left > 0n && !inv.cancelled ? [h("dt", {}, "Still due"), h("dd", {}, `${fmt(left, t.decimals)} ${t.symbol}`)] : null,
+        left < 0n ? [h("dt", {}, "Over by"), h("dd", {}, `${fmt(-left, t.decimals)} ${t.symbol}`)] : null,
+        inv.paid_late > 0n ? [h("dt", {}, "Paid late"), h("dd", {}, `${fmt(inv.paid_late, t.decimals)} ${t.symbol}`)] : null,
+      ),
+      h("div", { class: "due" }, `Ledger ${inv.due_ledger} · ${dueText(inv.due_ledger, ctx.latestLedger)}`),
+    ),
+    h(
+      "div",
+      { class: "body" },
+      h("div", { class: "label" }, "Deposit address for this invoice"),
+      h("div", { class: "addr" }, h("code", {}, addr), copyButton(addr)),
+      h(
+        "div",
+        { class: "row" },
+        qr(addr),
+        h(
+          "div",
+          { class: "pays" },
+          h("div", { class: "label" }, "Payments"),
+          payments.length === 0 && waiting.length === 0 ? h("p", { class: "muted" }, "None yet.") : null,
+          h(
+            "ul",
+            {},
+            payments.map((b) =>
+              h(
+                "li",
+                {},
+                h("b", {}, `${fmt(b.amount, t.decimals)} ${t.symbol}`),
+                " from ",
+                h("code", {}, short(b.from, 4)),
+                b.ledger > inv.due_ledger ? h("span", { class: "tag late" }, "late") : null,
+                " · ",
+                h("a", { href: `${EXPLORER}/tx/${b.txHash}`, target: "_blank", rel: "noopener" }, `booking #${b.seq}`),
+              ),
+            ),
+            waiting.map((d) =>
+              h(
+                "li",
+                { class: "waiting" },
+                h("b", {}, `${fmt(d.amount, t.decimals)} ${t.symbol}`),
+                " arrived, not booked yet · ",
+                h("a", { href: `${EXPLORER}/tx/${d.txHash}`, target: "_blank", rel: "noopener" }, "transfer"),
+              ),
+            ),
+          ),
+          h("details", {}, h("summary", {}, "Pay from the command line"), h("pre", {}, cli), copyButton(cli, "Copy command")),
+        ),
+      ),
+    ),
+  );
+}
+
+function stat(label, value, note) {
+  return h("div", { class: "stat" }, h("div", { class: "label" }, label), h("div", { class: "value" }, value), note ? h("div", { class: "note" }, note) : null);
+}
+
+async function load() {
+  $("recheck").disabled = true;
+  $("stamp").className = "stamp checking";
+  $("stamp").textContent = "Checking…";
+  try {
+    const health = await server.getHealth();
+    const start = Math.max(cfg.startLedger ?? 0, health.oldestLedger + 1);
+    const [{ deposits, latestLedger }, bookings, headRaw, count, last] = await Promise.all([
+      readDeposits(sdk, server, cfg.contractId, start),
+      readBookings(sdk, server, cfg.contractId, start),
+      view(cfg.contractId, "head"),
+      view(cfg.contractId, "count"),
+      view(cfg.contractId, "last_invoice"),
+    ]);
+    const head = hex(headRaw);
+    const result = await audit(sdk, { deposits, bookings, onchainHead: head, onchainCount: count });
+
+    const invoices = await Promise.all(
+      Array.from({ length: Number(last) }, async (_, i) => {
+        const id = BigInt(i + 1);
+        const [inv, status] = await Promise.all([view(cfg.contractId, "invoice", u64(id)), view(cfg.contractId, "status", u64(id))]);
+        return { ...inv, id, status: Number(status) };
+      }),
+    );
+    const tokenIds = [...new Set([...invoices.map((i) => i.token), ...deposits.map((d) => d.token)])];
+    const tokens = new Map(await Promise.all(tokenIds.map(async (id) => [id, await token(id)])));
+    const ctx = { bookings, pending: result.pending, tokens, latestLedger };
+
+    // Audit stamp
+    $("stamp").className = `stamp ${result.ok ? "ok" : "bad"}`;
+    $("stamp").textContent = result.ok ? "Books match" : "Mismatch";
+    $("audit-facts").replaceChildren(
+      h("li", {}, h("b", {}, deposits.length), " transfer events to the contract, read from the token contracts"),
+      h("li", {}, h("b", {}, result.checked), ` bookings replayed${result.fromGenesis ? " from the first one" : ""}; the contract says `, h("b", {}, String(count))),
+      h("li", {}, h("b", {}, result.pending.length), " deposits waiting to be booked"),
+      h("li", {}, "Chain head ", h("code", { title: head }, short(head, 10))),
+      h("li", { class: "muted" }, `Ledgers ${start} – ${latestLedger}, checked in your browser at ${new Date().toLocaleTimeString()}`),
+      result.problems.map((p) => h("li", { class: "problem" }, p)),
+    );
+
+    // Totals per token
+    const totalRows = await Promise.all(
+      tokenIds.map(async (id) => {
+        const [t, bal] = await Promise.all([
+          view(cfg.contractId, "totals", sdk.Address.fromString(id).toScVal()),
+          view(id, "balance", sdk.Address.fromString(cfg.contractId).toScVal()),
+        ]);
+        const k = tokens.get(id);
+        const f = (v) => `${fmt(v, k.decimals)} ${k.symbol}`;
+        const backed = t.booked <= bal + t.withdrawn + t.refunded;
+        return h(
+          "div",
+          { class: "stats" },
+          stat("Held by the contract", f(bal)),
+          stat("Booked", f(t.booked), backed ? "≤ held + withdrawn + refunded ✓" : "exceeds what was received ✗"),
+          stat("Matched to invoices", f(t.matched)),
+          stat("Withdrawn by owner", f(t.withdrawn), `${f(t.matched - t.withdrawn)} available`),
+          stat("Refunded to payers", f(t.refunded)),
+        );
+      }),
+    );
+    $("totals").replaceChildren(...totalRows);
+
+    // Invoices, newest first
+    $("invoices").replaceChildren(
+      ...(invoices.length ? invoices.slice().reverse().map((inv) => invoiceCard(inv, ctx)) : [h("p", { class: "muted" }, "No invoices yet.")]),
+    );
+
+    // Unmatched deposits
+    const loose = bookings.filter((b) => !b.matched);
+    const looseRows = await Promise.all(
+      loose.map(async (b) => {
+        const cur = await view(cfg.contractId, "booking", sdk.nativeToScVal(unhex(b.txHash), { type: "bytes" }), sdk.nativeToScVal(b.eventIndex, { type: "u32" }));
+        const k = tokens.get(b.token);
+        return h(
+          "li",
+          {},
+          h("b", {}, `${fmt(b.amount, k.decimals)} ${k.symbol}`),
+          " from ",
+          h("code", {}, short(b.from, 4)),
+          b.invoiceId ? ` · sent to number ${b.invoiceId}` : " · no number",
+          h("span", { class: `tag ${cur.refunded ? "done" : "late"}` }, cur.refunded ? "refunded" : "refundable"),
+          " · ",
+          h("a", { href: `${EXPLORER}/tx/${b.txHash}`, target: "_blank", rel: "noopener" }, "transfer"),
+        );
+      }),
+    );
+    $("loose").replaceChildren(...(looseRows.length ? looseRows : [h("li", { class: "muted" }, "None.")]));
+    $("error").hidden = true;
+  } catch (e) {
+    $("stamp").className = "stamp bad";
+    $("stamp").textContent = "Could not check";
+    $("error").hidden = false;
+    $("error").textContent = String(e.message ?? e);
+  } finally {
+    $("recheck").disabled = false;
+  }
+}
+
+async function main() {
+  const file = await fetch("./counterfoil.json").then((r) => r.json());
+  const override = new URLSearchParams(location.search).get("contract");
+  cfg = { ...TESTNET, ...file, ...(override ? { contractId: override, startLedger: 0 } : {}) };
+  server = new sdk.rpc.Server(cfg.rpc);
+  const link = $("contract");
+  link.textContent = cfg.contractId;
+  link.href = `${EXPLORER}/contract/${cfg.contractId}`;
+  $("recheck").addEventListener("click", load);
+  await load();
+}
+
+main();
