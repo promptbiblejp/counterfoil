@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Counterfoil — invoices paid to a muxed contract address</title>
+<meta name="description" content="Each invoice gets its own Stellar deposit address. The contract keeps the books, and anyone can re-check them against the public transfer events.">
+<link rel="stylesheet" href="web/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"></span>
+    <h1>Counterfoil</h1>
+  </div>
+  <p class="lede">One deposit address per invoice. Books that anyone can re-check.</p>
+  <p class="where"><span class="net">Testnet</span> <a id="contract" target="_blank" rel="noopener"></a></p>
+</header>
+
+<main>
+  <section class="audit" aria-live="polite">
+    <div id="stamp" class="stamp checking">Checking…</div>
+    <div class="audit-text">
+      <h2>Independent check</h2>
+      <p class="muted">This page re-reads the token transfer events from the network and replays the contract's hash chain. It does not trust the contract or the recorder.</p>
+      <ul id="audit-facts"></ul>
+      <button id="recheck" type="button">Check again</button>
+      <p id="error" class="problem" hidden></p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Money</h2>
+    <div id="totals"></div>
+  </section>
+
+  <section>
+    <h2>Invoices</h2>
+    <div id="invoices"></div>
+  </section>
+
+  <section>
+    <h2>Deposits that matched no invoice</h2>
+    <p class="muted">The owner cannot withdraw these. Anyone can send them back, and only to the sender.</p>
+    <ul id="loose" class="plain"></ul>
+  </section>
+</main>
+
+<footer>
+  <p>Read-only page: it holds no key and sends no transaction. Built for Stellar Hacks: Full Orbit.</p>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/@stellar/stellar-sdk@17.4.0/dist/stellar-sdk.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<script type="module" src="web/app.js"></script>
+</body>
+</html>
