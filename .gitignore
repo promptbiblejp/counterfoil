@@ -1,0 +1,6 @@
+target
+.stellar
+.soroban
+node_modules
+.env
+*.log
