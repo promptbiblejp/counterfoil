@@ -33,6 +33,7 @@ Invoice states: `Open`, `Partial`, `Paid`, `Overpaid`, `Cancelled`. Payments tha
 
 | | |
 | --- | --- |
+| Dashboard | <https://promptbiblejp.github.io/counterfoil/> |
 | Contract | [`CDZRVOJQYBXYLTL4UEOSO4SSZCIQWYC4F5QA5HHCZNTXCKM2EZGTRDVY`](https://stellar.expert/explorer/testnet/contract/CDZRVOJQYBXYLTL4UEOSO4SSZCIQWYC4F5QA5HHCZNTXCKM2EZGTRDVY) |
 | Deploy | [`776555af…92aeea`](https://stellar.expert/explorer/testnet/tx/776555afb25382b19a7a81fcaf35a326ab1e44d0d51f4c53376ab4a7ae92aeea) |
 | Invoice #1 created (25 XLM) | [`e73830db…1c9007`](https://stellar.expert/explorer/testnet/tx/e73830db57cd90cba5bf9525947d22e8d8e6955ee65243d34c634bbdb81c9007) |
@@ -63,7 +64,7 @@ head       1ae086949b1df6f014f96a4a2e9c349e2ab3885814e053eaf802077659117bc9
 RESULT     MATCH — the books agree with the public transfer events
 ```
 
-The dashboard is a static page. Serve the repository root with any static server and open it:
+The dashboard is live at <https://promptbiblejp.github.io/counterfoil/>. It is a static page, so to run it yourself serve the repository root with any static server and open it:
 
 ```sh
 python3 -m http.server 5179
