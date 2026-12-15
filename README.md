@@ -4,6 +4,8 @@
 
 Built for *Stellar Hacks: Full Orbit*. Runs on Stellar testnet.
 
+▶ **Demo video (97 seconds):** https://promptbiblejp.github.io/counterfoil/counterfoil-demo.mp4
+
 ## The problem
 
 A merchant who takes payments on Stellar has to know *which invoice* each incoming payment is for. Classic accounts solve this with memos or muxed `M...` accounts. Contracts could not: a payment to a `C...` address carried nothing that says what it was for, so a contract that collects payments needed a custom `pay(invoice_id)` function that ordinary wallets and exchanges cannot call.
