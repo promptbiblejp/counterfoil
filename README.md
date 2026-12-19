@@ -129,6 +129,7 @@ payer ──transfer(to = W(contract, 7))──▶ token contract ──▶ bala
 - `contracts/counterfoil/src/lib.rs` — the contract (Rust, soroban-sdk 30). `test.rs` has the tests.
 - `tools/core.mjs` — shared logic: reading events, the hash chain, the audit. Used by the CLI and the web page alike.
 - `tools/record.mjs` — the recorder. `tools/verify.mjs` — the verifier.
+- `archive.json` — a saved copy of the events, for when the RPC has dropped them. `tools/archive.mjs` refreshes it.
 - `index.html`, `web/` — the dashboard.
 
 Hash chain step, identical in Rust and JavaScript:
@@ -141,7 +142,7 @@ head' = SHA-256( head | tx_hash | event_index (u32 BE) | ledger (u32 BE)
 ## What the contract can and cannot guarantee
 
 - The recorder decides *which* real deposit goes to *which* invoice; the contract cannot read events, so it cannot check that part itself. That is what the verifier is for: a wrong booking is public and provable, and the total can never exceed the money that actually arrived.
-- The verifier depends on the RPC's event history (about seven days on the public testnet RPC). Past that window it still checks every booking it can see and that the chain links up to the head in the contract; a full replay from the first booking needs an archive or indexer.
+- The public testnet RPC keeps about seven days of events. Older ones are read from `archive.json`, a copy saved in this repository, so the replay still starts at the first booking. An altered booking in the archive cannot pass: the hash chain over the bookings has to end at the head stored in the contract, and each booking commits to its transfer's transaction hash, amount, token, sender and invoice. What the archive cannot prove by itself is that an archived transfer happened; for that, open its transaction hash in an explorer or use an archive RPC. The page and the CLI say when they used the archive. Without the file, the verifier reports that the events are outside the RPC window. `node tools/archive.mjs` saves the current events; run it at least once a week.
 - The payer's wallet must be able to send to a `W...` address. Anything that can build a token `transfer` can (the Stellar CLI and SDKs do today).
 - An overpayment stays on the invoice and is shown as `Overpaid`; returning the difference is up to the owner.
 

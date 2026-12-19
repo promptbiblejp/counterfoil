@@ -1,0 +1,79 @@
+{
+ "contractId": "CDZRVOJQYBXYLTL4UEOSO4SSZCIQWYC4F5QA5HHCZNTXCKM2EZGTRDVY",
+ "deposits": [
+  {
+   "txHash": "771e6fef13a26af78f7f3156c86ebc3f2a4f1352304ded76a051369d13d5b50f",
+   "eventIndex": 0,
+   "ledger": 6248275,
+   "closedAt": "2026-12-14T16:17:08Z",
+   "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+   "from": "GBRERP43SBTZJLUQ7VQNAEZEONZILGJ3PR3GQ7RCCDQ67GKYEBZSUIH7",
+   "amount": "250000000",
+   "invoiceId": "1"
+  },
+  {
+   "txHash": "9408e0b794e41c36c80b34b98472494a726e750dcc75656c15fadc7c51aedd48",
+   "eventIndex": 0,
+   "ledger": 6248276,
+   "closedAt": "2026-12-14T16:17:13Z",
+   "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+   "from": "GBRERP43SBTZJLUQ7VQNAEZEONZILGJ3PR3GQ7RCCDQ67GKYEBZSUIH7",
+   "amount": "150000000",
+   "invoiceId": "2"
+  },
+  {
+   "txHash": "acea3fded171aeb3aab142494c2ccb33a91737e54635fb5ab68015d9939d3551",
+   "eventIndex": 0,
+   "ledger": 6248277,
+   "closedAt": "2026-12-14T16:17:18Z",
+   "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+   "from": "GBRERP43SBTZJLUQ7VQNAEZEONZILGJ3PR3GQ7RCCDQ67GKYEBZSUIH7",
+   "amount": "30000000",
+   "invoiceId": "999"
+  }
+ ],
+ "bookings": [
+  {
+   "seq": "1",
+   "txHash": "771e6fef13a26af78f7f3156c86ebc3f2a4f1352304ded76a051369d13d5b50f",
+   "eventIndex": 0,
+   "ledger": 6248275,
+   "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+   "from": "GBRERP43SBTZJLUQ7VQNAEZEONZILGJ3PR3GQ7RCCDQ67GKYEBZSUIH7",
+   "amount": "250000000",
+   "invoiceId": "1",
+   "matched": true,
+   "head": "71d1bbc31f48b362a24767ca5819616225ecf83b1fa1622cf9b2a7cab666bac6",
+   "bookedInTx": "1c8d0e31b9cc3b1a5f92ddf783d5056fd47782701482bc459576e6cdc837bd13",
+   "bookedAtLedger": 6248280
+  },
+  {
+   "seq": "2",
+   "txHash": "9408e0b794e41c36c80b34b98472494a726e750dcc75656c15fadc7c51aedd48",
+   "eventIndex": 0,
+   "ledger": 6248276,
+   "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+   "from": "GBRERP43SBTZJLUQ7VQNAEZEONZILGJ3PR3GQ7RCCDQ67GKYEBZSUIH7",
+   "amount": "150000000",
+   "invoiceId": "2",
+   "matched": true,
+   "head": "f1bb721ba5e6bbc9f387014f1e0c0a023914872b3be80ecdaed9716763799e59",
+   "bookedInTx": "375178c51c31e34a8a1d2b959491f964c5154f6af5aaa4f1a41084a139bbe9e3",
+   "bookedAtLedger": 6248281
+  },
+  {
+   "seq": "3",
+   "txHash": "acea3fded171aeb3aab142494c2ccb33a91737e54635fb5ab68015d9939d3551",
+   "eventIndex": 0,
+   "ledger": 6248277,
+   "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+   "from": "GBRERP43SBTZJLUQ7VQNAEZEONZILGJ3PR3GQ7RCCDQ67GKYEBZSUIH7",
+   "amount": "30000000",
+   "invoiceId": "999",
+   "matched": false,
+   "head": "1ae086949b1df6f014f96a4a2e9c349e2ab3885814e053eaf802077659117bc9",
+   "bookedInTx": "b57516ec9fb9a35c79122bae11a2398de2a807c9c3fa42399f45e228b63d9b3f",
+   "bookedAtLedger": 6248282
+  }
+ ]
+}
