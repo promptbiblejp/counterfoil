@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as sdk from "@stellar/stellar-sdk";
-import { audit, chainNext, depositAddress } from "./core.mjs";
+import { audit, chainNext, depositAddress, toArchive, withArchive } from "./core.mjs";
 
 const TOKEN = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 const CONTRACT = "CDZRVOJQYBXYLTL4UEOSO4SSZCIQWYC4F5QA5HHCZNTXCKM2EZGTRDVY";
@@ -119,4 +119,45 @@ test("a window that starts after the first booking still links", async () => {
 test("deposit address is the muxed contract address", () => {
   assert.equal(depositAddress(sdk, CONTRACT, 1n), "WDZRVOJQYBXYLTL4UEOSO4SSZCIQWYC4F5QA5HHCZNTXCKM2EZGTQAAAAAAAAAAAAF4LS");
   assert.equal(depositAddress(sdk, CONTRACT, 2), "WDZRVOJQYBXYLTL4UEOSO4SSZCIQWYC4F5QA5HHCZNTXCKM2EZGTQAAAAAAAAAAAAINYS");
+});
+
+test("events the RPC dropped are replayed from the archive", async () => {
+  const deposits = [deposit(1, 500, 1), deposit(2, 300, 2), deposit(3, 100, 1)];
+  const bookings = await book(deposits);
+  const archive = JSON.parse(JSON.stringify(toArchive(CONTRACT, deposits.slice(0, 2), bookings.slice(0, 2))));
+  // The RPC only has the newest deposit and booking left.
+  const merged = withArchive(CONTRACT, { deposits: deposits.slice(2), bookings: bookings.slice(2) }, archive);
+  assert.deepEqual(merged.archived, { deposits: 2, bookings: 2 });
+  const r = await run(merged.deposits, merged.bookings);
+  assert.equal(r.ok, true);
+  assert.equal(r.fromGenesis, true);
+  assert.equal(r.checked, 3);
+});
+
+test("an event the RPC still has wins over its archived copy", async () => {
+  const deposits = [deposit(1, 500, 1)];
+  const bookings = await book(deposits);
+  const archive = JSON.parse(JSON.stringify(toArchive(CONTRACT, [{ ...deposits[0], amount: 999n }], bookings)));
+  const merged = withArchive(CONTRACT, { deposits, bookings }, archive);
+  assert.deepEqual(merged.archived, { deposits: 0, bookings: 0 });
+  assert.equal(merged.deposits[0].amount, 500n);
+});
+
+test("a tampered archive does not pass", async () => {
+  const deposits = [deposit(1, 500, 1), deposit(2, 300, 2)];
+  const bookings = await book(deposits);
+  const archive = JSON.parse(JSON.stringify(toArchive(CONTRACT, deposits, bookings)));
+  archive.bookings[0].amount = "9999";
+  archive.deposits[0].amount = "9999";
+  const merged = withArchive(CONTRACT, { deposits: [], bookings: [] }, archive);
+  const r = await audit(sdk, { ...merged, onchainHead: bookings[1].head, onchainCount: 2n });
+  assert.equal(r.ok, false);
+  assert.match(r.problems.join("\n"), /hash chain does not link/);
+});
+
+test("an archive for another contract is ignored", async () => {
+  const deposits = [deposit(1, 500, 1)];
+  const archive = JSON.parse(JSON.stringify(toArchive(TOKEN, deposits, await book(deposits))));
+  const merged = withArchive(CONTRACT, { deposits: [], bookings: [] }, archive);
+  assert.equal(merged.bookings.length, 0);
 });

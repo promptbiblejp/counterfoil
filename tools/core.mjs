@@ -130,6 +130,39 @@ export async function readBookings(sdk, server, contractId, startLedger) {
 const keyOf = (x) => `${x.txHash}:${x.eventIndex}`;
 
 /**
+ * The public RPC only keeps about seven days of events. `archive.json` is a
+ * saved copy of older ones, so the replay can still start at the first booking.
+ * JSON has no big integers, so those fields are stored as strings.
+ */
+export function toArchive(contractId, deposits, bookings) {
+  const plain = (row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, typeof v === "bigint" ? v.toString() : v]));
+  return { contractId, deposits: deposits.map(plain), bookings: bookings.map(plain) };
+}
+
+/**
+ * Add archived events the RPC no longer returns. An event the RPC still has
+ * always wins over its archived copy. Returns the merged lists and how many
+ * rows came from the archive only.
+ */
+export function withArchive(contractId, live, archive) {
+  const none = { deposits: live.deposits, bookings: live.bookings, archived: { deposits: 0, bookings: 0 } };
+  if (!archive || archive.contractId !== contractId) return none;
+  const haveDeposit = new Set(live.deposits.map(keyOf));
+  const haveBooking = new Set(live.bookings.map((b) => String(b.seq)));
+  const oldDeposits = (archive.deposits ?? [])
+    .filter((d) => !haveDeposit.has(keyOf(d)))
+    .map((d) => ({ ...d, amount: BigInt(d.amount), invoiceId: BigInt(d.invoiceId), archived: true }));
+  const oldBookings = (archive.bookings ?? [])
+    .filter((b) => !haveBooking.has(String(b.seq)))
+    .map((b) => ({ ...b, seq: BigInt(b.seq), amount: BigInt(b.amount), invoiceId: BigInt(b.invoiceId), archived: true }));
+  return {
+    deposits: [...oldDeposits, ...live.deposits].sort((a, b) => a.ledger - b.ledger || a.eventIndex - b.eventIndex),
+    bookings: [...oldBookings, ...live.bookings].sort((a, b) => (a.seq < b.seq ? -1 : 1)),
+    archived: { deposits: oldDeposits.length, bookings: oldBookings.length },
+  };
+}
+
+/**
  * Replay the public record and compare it with the contract's books.
  * Returns { ok, problems[], pending[], checked, head }.
  */

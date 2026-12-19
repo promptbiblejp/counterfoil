@@ -1,5 +1,5 @@
 // Reads counterfoil.json (public values only) and builds the RPC + contract clients.
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import * as sdk from "@stellar/stellar-sdk";
 import { TESTNET } from "./core.mjs";
 
@@ -9,6 +9,13 @@ export function loadConfig() {
   const file = process.env.COUNTERFOIL_CONFIG ?? new URL("../counterfoil.json", import.meta.url);
   const cfg = JSON.parse(readFileSync(file, "utf8"));
   return { ...TESTNET, ...cfg };
+}
+
+export const ARCHIVE_FILE = new URL("../archive.json", import.meta.url);
+
+/** Saved copy of events the RPC no longer keeps, or null when there is none. */
+export function loadArchive() {
+  return existsSync(ARCHIVE_FILE) ? JSON.parse(readFileSync(ARCHIVE_FILE, "utf8")) : null;
 }
 
 export function rpcServer(cfg) {
