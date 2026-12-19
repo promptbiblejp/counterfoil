@@ -1,7 +1,7 @@
 // Counterfoil dashboard. Read-only: it holds no key and sends no transaction.
 // Everything shown here is read from the public Soroban RPC, and the audit is
 // recomputed in this browser with the same code the CLI verifier uses.
-import { TESTNET, readDeposits, readBookings, audit, depositAddress, hex, unhex } from "../tools/core.mjs";
+import { TESTNET, readDeposits, readBookings, withArchive, audit, depositAddress, hex, unhex } from "../tools/core.mjs";
 
 const sdk = window.StellarSdk;
 const $ = (id) => document.getElementById(id);
@@ -33,7 +33,7 @@ function fmt(v, decimals) {
   return (neg ? "-" : "") + whole + (frac ? "." + frac : "");
 }
 
-let cfg, server;
+let cfg, server, archive;
 const tokenInfo = new Map();
 
 // Simulate a read-only contract call. Nothing is signed or sent.
@@ -170,13 +170,16 @@ async function load() {
   try {
     const health = await server.getHealth();
     const start = Math.max(cfg.startLedger ?? 0, health.oldestLedger + 1);
-    const [{ deposits, latestLedger }, bookings, headRaw, count, last] = await Promise.all([
+    const [live, liveBookings, headRaw, count, last] = await Promise.all([
       readDeposits(sdk, server, cfg.contractId, start),
       readBookings(sdk, server, cfg.contractId, start),
       view(cfg.contractId, "head"),
       view(cfg.contractId, "count"),
       view(cfg.contractId, "last_invoice"),
     ]);
+    const { latestLedger } = live;
+    // Events older than the RPC keeps come from archive.json, if there is one.
+    const { deposits, bookings, archived } = withArchive(cfg.contractId, { deposits: live.deposits, bookings: liveBookings }, archive);
     const head = hex(headRaw);
     const result = await audit(sdk, { deposits, bookings, onchainHead: head, onchainCount: count });
 
@@ -200,6 +203,15 @@ async function load() {
       h("li", {}, h("b", {}, result.pending.length), " deposits waiting to be booked"),
       h("li", {}, "Chain head ", h("code", { title: head }, short(head, 10))),
       h("li", { class: "muted" }, `Ledgers ${start} – ${latestLedger}, checked in your browser at ${new Date().toLocaleTimeString()}`),
+      archived.deposits + archived.bookings > 0
+        ? h(
+            "li",
+            { class: "muted" },
+            `The public RPC keeps about seven days of events. ${archived.deposits} transfers and ${archived.bookings} bookings are older than that and were read from `,
+            h("a", { href: "./archive.json" }, "archive.json"),
+            ". Their hash chain still ends at the head stored in the contract, and each transfer links to its transaction on the explorer.",
+          )
+        : null,
       result.problems.map((p) => h("li", { class: "problem" }, p)),
     );
 
@@ -267,6 +279,7 @@ async function main() {
   const override = new URLSearchParams(location.search).get("contract");
   cfg = { ...TESTNET, ...file, ...(override ? { contractId: override, startLedger: 0 } : {}) };
   server = new sdk.rpc.Server(cfg.rpc);
+  archive = await fetch("./archive.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
   const link = $("contract");
   link.textContent = cfg.contractId;
   link.href = `${EXPLORER}/contract/${cfg.contractId}`;
