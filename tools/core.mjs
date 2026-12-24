@@ -57,15 +57,53 @@ const sym = (sdk, s) => sdk.xdr.ScVal.scvSymbol(s).toXDR("base64");
 /** Position of an event inside its transaction, from the RPC event id "<toid>-<index>". */
 const indexOf = (id) => Number(id.split("-")[1]);
 
-async function pageEvents(server, startLedger, filters) {
-  const out = [];
-  let req = { startLedger, filters, limit: 200 };
-  for (;;) {
-    const res = await server.getEvents(req);
-    out.push(...res.events);
-    if (res.events.length < 200 || !res.cursor) return { events: out, latestLedger: res.latestLedger };
-    req = { cursor: res.cursor, filters, limit: 200 };
-  }
+/** Ledger a getEvents cursor ("<toid>-<index>") points at. */
+const cursorLedger = (cursor) => Number(BigInt(cursor.split("-")[0]) >> 32n);
+
+/**
+ * All events matching `filters` from `startLedger` to the tip.
+ *
+ * One getEvents call scans a bounded span of ledgers (about 10,000 on the
+ * public testnet RPC) and can come back empty with a cursor that only says
+ * where to go on. A short or empty page therefore does not mean "no more":
+ * keep following the cursor until it reaches the latest ledger or stops moving.
+ */
+export async function pageEvents(server, startLedger, filters, { span = 10000, parallel = 6 } = {}) {
+  // Follow the cursor from `from` until it has covered every ledger below `until`.
+  const scan = async (from, until) => {
+    const events = [];
+    let req = { startLedger: from, filters, limit: 200 };
+    for (;;) {
+      const res = await server.getEvents(req);
+      events.push(...res.events);
+      const covered = res.cursor ? cursorLedger(res.cursor) >= Math.min(until - 1, res.latestLedger) : true;
+      if (!res.cursor || res.cursor === req.cursor || (res.events.length < 200 && covered)) {
+        return { events: events.filter((e) => e.ledger < until), latestLedger: res.latestLedger };
+      }
+      req = { cursor: res.cursor, filters, limit: 200 };
+    }
+  };
+
+  // The first stretch also tells us where the tip is; the rest are read a few at a time.
+  const first = await scan(startLedger, startLedger + span);
+  const starts = [];
+  for (let s = startLedger + span; s <= first.latestLedger; s += span) starts.push(s);
+  const parts = [first];
+  let next = 0;
+  const worker = async () => {
+    while (next < starts.length) {
+      const i = next++;
+      const last = i === starts.length - 1;
+      parts[i + 1] = await scan(starts[i], last ? Infinity : starts[i] + span);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(parallel, starts.length) }, worker));
+
+  const seen = new Set();
+  const events = parts
+    .flatMap((p) => p.events)
+    .filter((e) => (seen.has(e.id) ? false : (seen.add(e.id), true)));
+  return { events, latestLedger: Math.max(...parts.map((p) => p.latestLedger)) };
 }
 
 /**
