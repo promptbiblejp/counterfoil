@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Counterfoil — run it yourself, no wallet</title>
+<meta name="description" content="One click: a throwaway testnet account deploys its own copy of the Counterfoil contract, pays an invoice, tries to cheat the books, and re-checks them.">
+<link rel="stylesheet" href="web/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"></span>
+    <h1>Counterfoil</h1>
+  </div>
+  <p class="lede">Run the whole thing yourself. No wallet, no install, about a minute.</p>
+  <p class="where"><span class="net">Testnet</span> <a href="./">Back to the live books</a></p>
+</header>
+
+<main>
+  <section>
+    <h2>What one click does</h2>
+    <p>Your browser creates a throwaway testnet account, funds it from friendbot, and deploys <b>your own copy</b> of the contract from the same Wasm as the live one. You are owner, recorder and payer at once, so you can watch every rule from the inside:</p>
+    <ol class="what">
+      <li>an invoice gets its own deposit address, and a plain token transfer pays it;</li>
+      <li>the recorder books the transfer — and the contract <b>refuses four ways of cheating</b>;</li>
+      <li>the public events are replayed in this page and compared with the contract: <b>books match</b>;</li>
+      <li>then the recorder lies in the one way the contract cannot see, and the same check <b>catches it</b>.</li>
+    </ol>
+    <p class="muted">Every step is a real testnet transaction with a link. The key never leaves this tab and is gone when you close it. Nothing here touches the live contract's books.</p>
+    <p>
+      <button id="run" type="button">Run it on testnet</button>
+      <span id="clock" class="muted" aria-live="polite"></span>
+    </p>
+    <p id="error" class="problem" hidden></p>
+  </section>
+
+  <section aria-live="polite">
+    <ol id="steps" class="steps"></ol>
+  </section>
+
+  <section id="result" hidden>
+    <div class="audit">
+      <div id="stamp-honest" class="stamp checking">…</div>
+      <div id="stamp-lie" class="stamp checking">…</div>
+      <div class="audit-text">
+        <h2>Your result</h2>
+        <ul id="facts" class="plain"></ul>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Prefer a terminal?</h2>
+    <p class="muted">The same run, from a clone. No keys, no configuration.</p>
+    <pre>git clone https://github.com/promptbiblejp/counterfoil && cd counterfoil
+npm install
+npm run demo</pre>
+  </section>
+</main>
+
+<footer>
+  <p>This page creates and uses one throwaway testnet key, in memory only. Built for Stellar Hacks: Full Orbit.</p>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/@stellar/stellar-sdk@17.4.0/dist/stellar-sdk.min.js"></script>
+<script type="module" src="web/try.js"></script>
+</body>
+</html>
