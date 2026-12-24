@@ -66,6 +66,11 @@ function copyButton(text, label = "Copy") {
   return b;
 }
 
+/** A payer's address, linked to the account on the explorer. */
+function who(address) {
+  return h("a", { href: `${EXPLORER}/account/${address}`, target: "_blank", rel: "noopener" }, h("code", {}, short(address, 4)));
+}
+
 function qr(text) {
   const q = window.qrcode(0, "M");
   q.addData(text);
@@ -136,7 +141,7 @@ function invoiceCard(inv, ctx) {
                 {},
                 h("b", {}, `${fmt(b.amount, t.decimals)} ${t.symbol}`),
                 " from ",
-                h("code", {}, short(b.from, 4)),
+                who(b.from),
                 b.ledger > inv.due_ledger ? h("span", { class: "tag late" }, "late") : null,
                 " · ",
                 h("a", { href: `${EXPLORER}/tx/${b.txHash}`, target: "_blank", rel: "noopener" }, `booking #${b.seq}`),
@@ -152,7 +157,20 @@ function invoiceCard(inv, ctx) {
               ),
             ),
           ),
-          h("details", {}, h("summary", {}, "Pay from the command line"), h("pre", {}, cli), copyButton(cli, "Copy command")),
+          left > 0n && !inv.cancelled
+            ? h(
+                "details",
+                { open: inv.paid === 0n ? "" : null },
+                h("summary", {}, "Pay it yourself"),
+                h(
+                  "p",
+                  { class: "try" },
+                  "This invoice is open on testnet. Send any amount to its address with the Stellar CLI (30 or newer) and a friendbot-funded account, then press “Check again”. The page finds your transfer on the network and lists it as “arrived, not booked yet”; it becomes a booking the next time the recorder runs.",
+                ),
+                h("pre", {}, cli),
+                copyButton(cli, "Copy command"),
+              )
+            : null,
         ),
       ),
     ),
@@ -194,13 +212,19 @@ async function load() {
     const tokens = new Map(await Promise.all(tokenIds.map(async (id) => [id, await token(id)])));
     const ctx = { bookings, pending: result.pending, tokens, latestLedger };
 
+    // Headline numbers
+    const payers = new Set(bookings.map((b) => b.from)).size;
+    const symbols = [...tokens.values()].map((k) => k.symbol);
+    const n = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+    $("counts").textContent = `${n(invoices.length, "invoice", "invoices")} · ${n(bookings.length, "payment", "payments")} booked from ${n(payers, "address", "addresses")} · ${symbols.join(" and ")}`;
+
     // Audit stamp
     $("stamp").className = `stamp ${result.ok ? "ok" : "bad"}`;
     $("stamp").textContent = result.ok ? "Books match" : "Mismatch";
-    $("audit-facts").replaceChildren(
-      h("li", {}, h("b", {}, deposits.length), " transfer events to the contract, read from the token contracts"),
-      h("li", {}, h("b", {}, result.checked), ` bookings replayed${result.fromGenesis ? " from the first one" : ""}; the contract says `, h("b", {}, String(count))),
-      h("li", {}, h("b", {}, result.pending.length), " deposits waiting to be booked"),
+    const facts = [
+      h("li", {}, h("b", {}, deposits.length), ` transfer ${deposits.length === 1 ? "event" : "events"} to the contract, read from the token contracts`),
+      h("li", {}, h("b", {}, result.checked), ` ${result.checked === 1 ? "booking" : "bookings"} replayed${result.fromGenesis ? " from the first one" : ""}; the contract says `, h("b", {}, String(count))),
+      h("li", {}, h("b", {}, result.pending.length), ` ${result.pending.length === 1 ? "deposit" : "deposits"} waiting to be booked`),
       h("li", {}, "Chain head ", h("code", { title: head }, short(head, 10))),
       h("li", { class: "muted" }, `Ledgers ${start} – ${latestLedger}, checked in your browser at ${new Date().toLocaleTimeString()}`),
       archived.deposits + archived.bookings > 0
@@ -212,8 +236,9 @@ async function load() {
             ". Their hash chain still ends at the head stored in the contract, and each transfer links to its transaction on the explorer.",
           )
         : null,
-      result.problems.map((p) => h("li", { class: "problem" }, p)),
-    );
+      ...result.problems.map((p) => h("li", { class: "problem" }, p)),
+    ];
+    $("audit-facts").replaceChildren(...facts.filter(Boolean));
 
     // Totals per token
     const totalRows = await Promise.all(
@@ -254,7 +279,7 @@ async function load() {
           {},
           h("b", {}, `${fmt(b.amount, k.decimals)} ${k.symbol}`),
           " from ",
-          h("code", {}, short(b.from, 4)),
+          who(b.from),
           b.invoiceId ? ` · sent to number ${b.invoiceId}` : " · no number",
           h("span", { class: `tag ${cur.refunded ? "done" : "late"}` }, cur.refunded ? "refunded" : "refundable"),
           " · ",
@@ -276,9 +301,13 @@ async function load() {
 
 async function main() {
   const file = await fetch("./counterfoil.json").then((r) => r.json());
-  const override = new URLSearchParams(location.search).get("contract");
-  cfg = { ...TESTNET, ...file, ...(override ? { contractId: override, startLedger: 0 } : {}) };
+  // ?contract=C…&from=<ledger> shows another deployment of the same contract,
+  // e.g. the private copy made on try.html. `from` is its deploy ledger.
+  const query = new URLSearchParams(location.search);
+  const override = query.get("contract");
+  cfg = { ...TESTNET, ...file, ...(override ? { contractId: override, startLedger: Number(query.get("from")) || 0 } : {}) };
   server = new sdk.rpc.Server(cfg.rpc);
+  if (override) $("counts").before(h("p", { class: "try" }, "You are looking at another deployment, not the live books. ", h("a", { href: "./" }, "Back to the live books")));
   archive = await fetch("./archive.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
   const link = $("contract");
   link.textContent = cfg.contractId;
