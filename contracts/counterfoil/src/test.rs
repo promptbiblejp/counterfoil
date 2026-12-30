@@ -17,7 +17,12 @@ struct World {
     payer: Address,
 }
 
+/// A world whose refunds need no waiting, for the tests that are about something else.
 fn world() -> World {
+    world_with_delay(0)
+}
+
+fn world_with_delay(delay: u32) -> World {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().set_sequence_number(1000);
@@ -27,7 +32,7 @@ fn world() -> World {
     let issuer = Address::generate(&env);
     let token = env.register_stellar_asset_contract_v2(issuer).address();
     StellarAssetClient::new(&env, &token).mint(&payer, &1_000_000);
-    let id = env.register(Counterfoil, (owner.clone(), recorder));
+    let id = env.register(Counterfoil, (owner.clone(), recorder, delay));
     let cf = CounterfoilClient::new(&env, &id);
     World {
         env,
@@ -311,7 +316,7 @@ fn only_owner_and_recorder_can_act() {
     let owner = Address::generate(&env);
     let recorder = Address::generate(&env);
     let token = Address::generate(&env);
-    let id = env.register(Counterfoil, (owner.clone(), recorder.clone()));
+    let id = env.register(Counterfoil, (owner.clone(), recorder.clone(), 0u32));
     let cf = CounterfoilClient::new(&env, &id);
     assert_eq!(cf.owner(), owner);
     assert_eq!(cf.recorder(), recorder);
@@ -323,6 +328,7 @@ fn only_owner_and_recorder_can_act() {
     assert!(cf
         .try_record(&h(&env, 1), &0, &1000, &token, &owner, &1, &0)
         .is_err());
+    assert!(cf.try_void(&h(&env, 1), &0).is_err());
 }
 
 // ---- more cases ----
@@ -666,7 +672,7 @@ fn the_head_depends_on_the_order_of_bookings() {
     assert_ne!(run(1, 2), run(2, 1));
 }
 
-/// 400 random deposits, bookings, cheats, withdrawals and refunds. After every
+/// 400 random deposits, bookings, cheats, withdrawals, refunds and strike-outs. After every
 /// step the books must equal the money: nothing booked that did not arrive,
 /// nothing paid out twice.
 #[test]
@@ -686,12 +692,15 @@ fn books_equal_the_money_under_random_use() {
     let targets = [0u64, a, b, cancelled, 77];
 
     let mut unbooked: std::vec::Vec<(u64, i128)> = std::vec::Vec::new();
-    let mut refundable: std::vec::Vec<u32> = std::vec::Vec::new();
+    let mut refundable: std::vec::Vec<(u32, u64, i128)> = std::vec::Vec::new();
+    let mut settled: std::vec::Vec<(u32, u64, i128)> = std::vec::Vec::new();
+    let mut struck_settled = 0;
     let mut k: u32 = 0;
     let mut refused = 0;
+    let mut struck = 0;
 
     for _ in 0..400 {
-        match next(6) {
+        match next(8) {
             0 | 1 => {
                 let id = targets[next(5) as usize];
                 let amount = 1 + next(50) as i128;
@@ -708,8 +717,10 @@ fn books_equal_the_money_under_random_use() {
                     k += 1;
                     let matched = w.cf.record(&hn(&w.env, k), &0, &1000, &w.token, &w.payer, &amount, &id);
                     assert_eq!(matched, id == a || id == b);
-                    if !matched {
-                        refundable.push(k);
+                    if matched {
+                        settled.push((k, id, amount));
+                    } else {
+                        refundable.push((k, id, amount));
                     }
                 }
             }
@@ -731,12 +742,47 @@ fn books_equal_the_money_under_random_use() {
                 let r = w.cf.try_withdraw(&w.token, &w.owner, &amount);
                 assert_eq!(r.is_ok(), amount <= free);
             }
-            _ => {
+            5 => {
                 if !refundable.is_empty() {
                     let i = next(refundable.len() as u64) as usize;
-                    let id = refundable.remove(i);
+                    let (id, _, _) = refundable.remove(i);
                     w.cf.refund(&hn(&w.env, id), &0);
                     assert!(w.cf.try_refund(&hn(&w.env, id), &0).is_err());
+                }
+            }
+            6 => {
+                // The owner strikes out a booking that settled an invoice. That works
+                // exactly as long as the withdrawals stay covered without it.
+                if !settled.is_empty() {
+                    let i = next(settled.len() as u64) as usize;
+                    let (id, target, amount) = settled[i];
+                    let t = w.cf.totals(&w.token);
+                    let before = w.cf.invoice(&target);
+                    let r = w.cf.try_void(&hn(&w.env, id), &0);
+                    assert_eq!(r.is_ok(), t.matched - amount >= t.withdrawn);
+                    if r.is_ok() {
+                        settled.remove(i);
+                        let after = w.cf.invoice(&target);
+                        assert_eq!(after.paid, before.paid - amount);
+                        assert_eq!(after.payments, before.payments - 1);
+                        assert!(w.cf.try_refund(&hn(&w.env, id), &0).is_err());
+                        unbooked.push((target, amount));
+                        struck += 1;
+                        struck_settled += 1;
+                    }
+                }
+            }
+            _ => {
+                // The owner strikes out an unmatched booking: the money is
+                // unbooked again and can neither be refunded nor struck out twice.
+                if !refundable.is_empty() {
+                    let i = next(refundable.len() as u64) as usize;
+                    let (id, target, amount) = refundable.remove(i);
+                    w.cf.void(&hn(&w.env, id), &0);
+                    assert!(w.cf.try_refund(&hn(&w.env, id), &0).is_err());
+                    assert!(w.cf.try_void(&hn(&w.env, id), &0).is_err());
+                    unbooked.push((target, amount));
+                    struck += 1;
                 }
             }
         }
@@ -750,6 +796,328 @@ fn books_equal_the_money_under_random_use() {
         assert!(t.withdrawn <= t.matched);
         assert!(t.refunded <= t.booked - t.matched);
     }
-    assert_eq!(w.cf.count(), k as u64);
-    assert!(k > 40 && refused > 20, "the run exercised bookings and cheats");
+    assert_eq!(w.cf.count(), (k + struck) as u64);
+    // Each invoice shows exactly the bookings that still count for it.
+    for id in [a, b] {
+        let live: i128 = settled.iter().filter(|x| x.1 == id).map(|x| x.2).sum();
+        let n = settled.iter().filter(|x| x.1 == id).count() as u32;
+        assert_eq!(w.cf.invoice(&id).paid, live);
+        assert_eq!(w.cf.invoice(&id).payments, n);
+    }
+    assert!(
+        k > 40 && refused > 20 && struck > 5 && struck_settled > 2,
+        "the run exercised bookings, cheats and both kinds of strike-out"
+    );
+}
+
+// ---- the refund delay and the owner's strike-out ----
+
+const DELAY: u32 = 100;
+
+fn at(w: &World, ledger: u32) {
+    w.env.ledger().set_sequence_number(ledger);
+}
+
+/// Book event `n` the way a recorder could lie: with any sender it likes.
+fn rec_from(w: &World, n: u8, from: &Address, amount: i128, invoice_id: u64) -> bool {
+    w.cf
+        .record(&h(&w.env, n), &0, &1000, &w.token, from, &amount, &invoice_id)
+}
+
+fn refund_error(w: &World, n: u8) -> soroban_sdk::Error {
+    w.cf.try_refund(&h(&w.env, n), &0).unwrap_err().unwrap()
+}
+
+#[test]
+fn a_refund_waits_for_the_delay() {
+    let w = world_with_delay(DELAY);
+    assert_eq!(w.cf.refund_delay(), DELAY);
+    w.tok().transfer(&w.payer, &w.id, &70);
+    w.rec(1, 1000, 70, 0);
+    assert_eq!(w.cf.booking(&h(&w.env, 1), &0).unwrap().booked_at, 1000);
+    for ledger in [1000, 1001, 1000 + DELAY - 1] {
+        at(&w, ledger);
+        assert_eq!(refund_error(&w, 1), Error::TooEarly.into());
+    }
+    at(&w, 1000 + DELAY);
+    let before = w.tok().balance(&w.payer);
+    w.cf.refund(&h(&w.env, 1), &0);
+    assert_eq!(w.tok().balance(&w.payer), before + 70);
+}
+
+/// The recorder states the ledger of the transfer, so the wait must not
+/// depend on it: it counts from the ledger the booking itself was made in.
+#[test]
+fn the_delay_counts_from_the_booking_not_from_the_claimed_ledger() {
+    let w = world_with_delay(DELAY);
+    w.tok().transfer(&w.payer, &w.id, &70);
+    w.cf
+        .record(&h(&w.env, 1), &0, &10, &w.token, &w.payer, &70, &0);
+    at(&w, 1000 + DELAY - 1);
+    assert_eq!(refund_error(&w, 1), Error::TooEarly.into());
+}
+
+/// The case the delay exists for. A stray deposit is booked under a false
+/// sender. Before the wait is over the owner strikes the booking out; it is
+/// booked again with the true sender, and the money goes back where it came from.
+#[test]
+fn a_lying_recorder_cannot_send_a_stray_deposit_to_itself() {
+    let w = world_with_delay(DELAY);
+    let thief = Address::generate(&w.env);
+    let start = w.tok().balance(&w.payer);
+    w.tok().transfer(&w.payer, &w.id, &70);
+
+    assert!(!rec_from(&w, 1, &thief, 70, 0));
+    assert_eq!(refund_error(&w, 1), Error::TooEarly.into());
+
+    w.cf.void(&h(&w.env, 1), &0);
+    assert!(w.cf.booking(&h(&w.env, 1), &0).unwrap().voided);
+    assert_eq!(w.cf.totals(&w.token).booked, 0);
+
+    // Struck out for good: waiting does not bring the refund back.
+    at(&w, 1000 + DELAY + 5);
+    assert_eq!(refund_error(&w, 1), Error::NotRefundable.into());
+    assert_eq!(w.tok().balance(&thief), 0);
+
+    // The same transfer event, booked again with the sender the event names.
+    assert!(!rec_from(&w, 1, &w.payer, 70, 0));
+    let b = w.cf.booking(&h(&w.env, 1), &0).unwrap();
+    assert!(!b.voided);
+    assert_eq!(b.from, w.payer);
+    assert_eq!(refund_error(&w, 1), Error::TooEarly.into()); // the wait starts over
+    at(&w, 1000 + 2 * DELAY + 5);
+    w.cf.refund(&h(&w.env, 1), &0);
+    assert_eq!(w.tok().balance(&w.payer), start);
+    assert_eq!(w.tok().balance(&thief), 0);
+    assert_eq!(w.tok().balance(&w.id), 0);
+}
+
+/// Same lie against a payment that was meant for an invoice.
+#[test]
+fn a_lying_recorder_cannot_take_an_invoice_payment() {
+    let w = world_with_delay(DELAY);
+    let thief = Address::generate(&w.env);
+    let inv = w.invoice(500, 5000);
+    w.pay(inv, 500);
+
+    assert!(!rec_from(&w, 1, &thief, 500, 0));
+    w.cf.void(&h(&w.env, 1), &0);
+    assert!(w.rec(1, 1000, 500, inv));
+    assert_eq!(w.cf.status(&inv), Status::Paid);
+
+    at(&w, 1000 + DELAY);
+    assert_eq!(refund_error(&w, 1), Error::NotRefundable.into());
+    w.cf.withdraw(&w.token, &w.owner, &500);
+    assert_eq!(w.tok().balance(&w.owner), 500);
+    assert_eq!(w.tok().balance(&thief), 0);
+}
+
+/// What the delay does not do: if nobody strikes the false booking out
+/// before the wait is over, the refund goes to the sender it names.
+#[test]
+fn the_strike_out_has_to_come_before_the_delay_runs_out() {
+    let w = world_with_delay(DELAY);
+    let thief = Address::generate(&w.env);
+    w.tok().transfer(&w.payer, &w.id, &70);
+    rec_from(&w, 1, &thief, 70, 0);
+    at(&w, 1000 + DELAY);
+    w.cf.refund(&h(&w.env, 1), &0);
+    assert_eq!(w.tok().balance(&thief), 70);
+    let e = w.cf.try_void(&h(&w.env, 1), &0).unwrap_err().unwrap();
+    assert_eq!(e, Error::NotVoidable.into());
+}
+
+#[test]
+fn what_can_and_cannot_be_struck_out() {
+    let w = world_with_delay(DELAY);
+    let inv = w.invoice(500, 5000);
+    w.pay(inv, 500);
+    w.tok().transfer(&w.payer, &w.id, &100);
+    let void_error = |n: u8| w.cf.try_void(&h(&w.env, n), &0).unwrap_err().unwrap();
+
+    // A booking that settled an invoice stays once its money has been withdrawn.
+    assert!(w.rec(1, 1000, 500, inv));
+    w.cf.withdraw(&w.token, &w.owner, &500);
+    assert_eq!(void_error(1), Error::NotVoidable.into());
+    // An unmatched one can be struck out, once.
+    assert!(!w.rec(2, 1000, 70, 0));
+    w.cf.void(&h(&w.env, 2), &0);
+    assert_eq!(void_error(2), Error::NotVoidable.into());
+    // A refunded one is history.
+    assert!(!w.rec(3, 1000, 30, 0));
+    at(&w, 1000 + DELAY);
+    w.cf.refund(&h(&w.env, 3), &0);
+    assert_eq!(void_error(3), Error::NotVoidable.into());
+    // And there has to be a booking.
+    assert_eq!(void_error(9), Error::NoBooking.into());
+}
+
+#[test]
+fn only_the_owner_can_strike_out() {
+    let w = world_with_delay(DELAY);
+    w.tok().transfer(&w.payer, &w.id, &70);
+    w.rec(1, 1000, 70, 0);
+    w.env.set_auths(&[]);
+    assert!(w.cf.try_void(&h(&w.env, 1), &0).is_err());
+    assert!(!w.cf.booking(&h(&w.env, 1), &0).unwrap().voided);
+}
+
+#[test]
+fn a_strike_out_does_not_make_room_for_phantom_bookings() {
+    let w = world_with_delay(DELAY);
+    w.tok().transfer(&w.payer, &w.id, &70);
+    w.rec(1, 1000, 70, 0);
+    w.cf.void(&h(&w.env, 1), &0);
+    // 70 arrived, so 70 can be booked again and not one unit more.
+    assert_eq!(w.try_rec(2, 71, 0), Error::NotBacked.into());
+    assert!(!w.rec(1, 1000, 70, 0));
+    assert_eq!(w.try_rec(3, 1, 0), Error::NotBacked.into());
+    let t = w.cf.totals(&w.token);
+    assert_eq!((t.booked, t.matched, t.refunded), (70, 0, 0));
+}
+
+/// A strike-out cannot be hidden: it moves the head, and a replay that
+/// leaves it out does not arrive at the head stored in the contract.
+#[test]
+fn a_strike_out_is_an_entry_in_the_hash_chain() {
+    let w = world_with_delay(DELAY);
+    let env = &w.env;
+    w.tok().transfer(&w.payer, &w.id, &70);
+    w.rec(1, 1000, 70, 0);
+    let before = w.cf.head();
+    assert_eq!(w.cf.count(), 1);
+
+    w.cf.void(&h(env, 1), &0);
+    let mut b = Bytes::new(env);
+    b.extend_from_array(&before.to_array());
+    b.extend_from_array(b"void");
+    b.extend_from_array(&[1u8; 32]);
+    b.extend_from_array(&0u32.to_be_bytes());
+    b.extend_from_array(&1u64.to_be_bytes());
+    assert_eq!(w.cf.head(), env.crypto().sha256(&b).to_bytes());
+    assert_eq!(w.cf.count(), 2);
+
+    // Booked again, the event takes the next place in the chain.
+    w.rec(1, 1000, 70, 0);
+    assert_eq!(w.cf.count(), 3);
+    assert_eq!(w.cf.booking(&h(env, 1), &0).unwrap().seq, 3);
+}
+
+#[test]
+fn a_struck_out_booking_no_longer_blocks_cancelled_or_wrong_token_cases() {
+    // A deposit to a cancelled invoice, booked under a false sender, is
+    // corrected the same way and then goes back to the payer.
+    let w = world_with_delay(DELAY);
+    let thief = Address::generate(&w.env);
+    let inv = w.invoice(300, 5000);
+    w.cf.cancel_invoice(&inv);
+    let start = w.tok().balance(&w.payer);
+    w.pay(inv, 300);
+    assert!(!rec_from(&w, 1, &thief, 300, inv));
+    w.cf.void(&h(&w.env, 1), &0);
+    assert!(!rec_from(&w, 1, &w.payer, 300, inv));
+    at(&w, 1000 + DELAY);
+    w.cf.refund(&h(&w.env, 1), &0);
+    assert_eq!(w.tok().balance(&w.payer), start);
+    assert_eq!(w.tok().balance(&thief), 0);
+}
+
+// ---- striking out a booking that was matched to an invoice ----
+
+#[test]
+fn a_stray_deposit_booked_to_an_invoice_can_be_struck_out() {
+    let w = world_with_delay(DELAY);
+    let inv = w.invoice(500, 5000);
+    // 100 arrive with no number. The recorder claims they were for the invoice.
+    w.tok().transfer(&w.payer, &w.id, &100);
+    assert!(w.rec(1, 1000, 100, inv));
+    assert_eq!(w.cf.status(&inv), Status::Partial);
+    assert_eq!(w.cf.totals(&w.token).matched, 100);
+
+    // Before any withdrawal the owner can take it off the invoice again.
+    w.cf.void(&h(&w.env, 1), &0);
+    let i = w.cf.invoice(&inv);
+    assert_eq!((i.paid, i.payments, i.paid_late), (0, 0, 0));
+    assert_eq!(w.cf.status(&inv), Status::Open);
+    let t = w.cf.totals(&w.token);
+    assert_eq!((t.booked, t.matched), (0, 0));
+    assert!(w.cf.try_withdraw(&w.token, &w.owner, &1).is_err());
+
+    // Booked again as what it was, it goes back to the payer after the delay.
+    assert!(!w.rec(1, 1000, 100, 0));
+    at(&w, 1000 + DELAY);
+    let before = w.tok().balance(&w.payer);
+    w.cf.refund(&h(&w.env, 1), &0);
+    assert_eq!(w.tok().balance(&w.payer), before + 100);
+}
+
+#[test]
+fn a_payment_booked_too_small_can_be_put_right() {
+    let w = world_with_delay(DELAY);
+    let inv = w.invoice(500, 5000);
+    w.pay(inv, 500);
+    // The recorder books 50 of the 500. The event can only be booked once,
+    // so without a strike-out the other 450 could never be booked.
+    assert!(w.rec(1, 1000, 50, inv));
+    assert_eq!(w.try_rec(1, 450, inv), Error::AlreadyBooked.into());
+    assert_eq!(w.cf.status(&inv), Status::Partial);
+
+    w.cf.void(&h(&w.env, 1), &0);
+    assert!(w.rec(1, 1000, 500, inv));
+    assert_eq!(w.cf.status(&inv), Status::Paid);
+    let i = w.cf.invoice(&inv);
+    assert_eq!((i.paid, i.payments), (500, 1));
+    w.cf.withdraw(&w.token, &w.owner, &500);
+}
+
+#[test]
+fn a_matched_strike_out_must_leave_the_withdrawals_covered() {
+    let w = world_with_delay(DELAY);
+    let a = w.invoice(300, 5000);
+    let b = w.invoice(200, 5000);
+    w.pay(a, 300);
+    w.pay(b, 200);
+    assert!(w.rec(1, 1000, 300, a));
+    assert!(w.rec(2, 1000, 200, b));
+    w.cf.withdraw(&w.token, &w.owner, &250);
+    let void_error = |n: u8| w.cf.try_void(&h(&w.env, n), &0).unwrap_err().unwrap();
+
+    // Without the 300 only 200 would be matched, but 250 are already gone.
+    assert_eq!(void_error(1), Error::NotVoidable.into());
+    assert_eq!(w.cf.invoice(&a).paid, 300);
+    // Without the 200 there are still 300 matched: enough.
+    w.cf.void(&h(&w.env, 2), &0);
+    assert_eq!(w.cf.invoice(&b).paid, 0);
+    let t = w.cf.totals(&w.token);
+    assert_eq!((t.booked, t.matched, t.withdrawn), (300, 300, 250));
+    // And the owner cannot take out more than what is left.
+    assert!(w.cf.try_withdraw(&w.token, &w.owner, &51).is_err());
+    w.cf.withdraw(&w.token, &w.owner, &50);
+}
+
+#[test]
+fn a_struck_out_late_payment_is_no_longer_counted_as_late() {
+    let w = world_with_delay(DELAY);
+    let inv = w.invoice(500, 1000);
+    w.pay(inv, 500);
+    at(&w, 1010);
+    assert!(w.cf.record(&h(&w.env, 1), &0, &1005, &w.token, &w.payer, &200, &inv));
+    assert_eq!(w.cf.invoice(&inv).paid_late, 200);
+    w.cf.void(&h(&w.env, 1), &0);
+    let i = w.cf.invoice(&inv);
+    assert_eq!((i.paid, i.paid_late, i.payments), (0, 0, 0));
+    // With no payment left on it, the invoice can be cancelled again.
+    w.cf.cancel_invoice(&inv);
+    assert_eq!(w.cf.status(&inv), Status::Cancelled);
+}
+
+#[test]
+fn only_the_owner_can_strike_out_a_matched_booking() {
+    let w = world_with_delay(DELAY);
+    let inv = w.invoice(500, 5000);
+    w.pay(inv, 500);
+    assert!(w.rec(1, 1000, 500, inv));
+    w.env.set_auths(&[]);
+    assert!(w.cf.try_void(&h(&w.env, 1), &0).is_err());
+    assert_eq!(w.cf.invoice(&inv).paid, 500);
 }

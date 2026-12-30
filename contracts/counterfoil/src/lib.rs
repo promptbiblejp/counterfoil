@@ -17,7 +17,18 @@
 //!   3. every booking extends a SHA-256 hash chain, so anyone can replay the
 //!      public transfer events and check the books match (`head`),
 //!   4. the owner can withdraw only what was booked against an invoice,
-//!   5. deposits that match no open invoice can only go back to the sender.
+//!   5. deposits that match no open invoice never go to the owner. They can
+//!      only be sent back, to the sender named in the booking.
+//!
+//! The one thing the contract cannot check is what the recorder writes about
+//! an event it cannot read: the sender and the invoice number. A recorder
+//! that lies about the sender of an unmatched deposit could have it "sent
+//! back" to itself. So a refund has to wait `refund_delay` ledgers after the
+//! booking. In that time anyone can replay the public events and see the
+//! false booking, and the owner can strike it out with `void`; the deposit
+//! can then be booked again, correctly. A booking put against the wrong invoice
+//! can be struck out as well, as long as the money booked against invoices
+//! and not yet withdrawn still covers it. A recorder key alone moves no money.
 #![no_std]
 
 use soroban_sdk::{
@@ -55,6 +66,11 @@ pub enum Error {
     AlreadyCancelled = 10,
     /// The invoice already has payments booked against it.
     HasPayments = 11,
+    /// The waiting time between a booking and its refund has not passed yet.
+    TooEarly = 12,
+    /// The booking was already refunded or struck out, or it was matched to
+    /// an invoice and its money has already been withdrawn.
+    NotVoidable = 13,
 }
 
 #[contracttype]
@@ -62,9 +78,11 @@ pub enum Error {
 pub enum Key {
     Owner,
     Recorder,
+    /// Ledgers a refund has to wait after the booking.
+    RefundDelay,
     /// Number of the most recently created invoice.
     LastInvoice,
-    /// Number of bookings made so far.
+    /// Number of entries in the hash chain so far (bookings and strike-outs).
     Count,
     /// Current head of the booking hash chain.
     Head,
@@ -109,6 +127,7 @@ pub enum Status {
 pub struct Booking {
     /// Position in the hash chain, starting at 1.
     pub seq: u64,
+    /// Ledger of the transfer event, as the recorder gave it.
     pub ledger: u32,
     pub token: Address,
     pub from: Address,
@@ -118,6 +137,11 @@ pub struct Booking {
     /// True when the deposit was credited to an open invoice.
     pub matched: bool,
     pub refunded: bool,
+    /// Ledger in which this booking was made. The refund delay counts from here.
+    pub booked_at: u32,
+    /// True when the owner struck this booking out. It no longer counts, it
+    /// cannot be refunded, and the same transfer event may be booked again.
+    pub voided: bool,
 }
 
 /// Per-token running totals. Invariant kept by `record`:
@@ -166,6 +190,19 @@ pub struct Booked {
     pub head: BytesN<32>,
 }
 
+#[contractevent(topics = ["voided"])]
+pub struct Voided {
+    #[topic]
+    pub invoice_id: u64,
+    /// Position of this strike-out in the hash chain.
+    pub seq: u64,
+    /// Position of the booking that was struck out.
+    pub booking_seq: u64,
+    pub tx_hash: BytesN<32>,
+    pub event_index: u32,
+    pub head: BytesN<32>,
+}
+
 #[contractevent(topics = ["withdraw"])]
 pub struct Withdrawn {
     #[topic]
@@ -189,11 +226,14 @@ pub struct Counterfoil;
 
 #[contractimpl]
 impl Counterfoil {
-    /// `owner` issues invoices and withdraws. `recorder` books deposits.
-    pub fn __constructor(env: Env, owner: Address, recorder: Address) {
+    /// `owner` issues invoices, withdraws and strikes out false bookings.
+    /// `recorder` books deposits. An unmatched deposit can be sent back
+    /// `refund_delay` ledgers after it was booked (a ledger is about 5 seconds).
+    pub fn __constructor(env: Env, owner: Address, recorder: Address, refund_delay: u32) {
         let s = env.storage().instance();
         s.set(&Key::Owner, &owner);
         s.set(&Key::Recorder, &recorder);
+        s.set(&Key::RefundDelay, &refund_delay);
         s.set(&Key::LastInvoice, &0u64);
         s.set(&Key::Count, &0u64);
         s.set(&Key::Head, &BytesN::from_array(&env, &[0u8; 32]));
@@ -291,9 +331,12 @@ impl Counterfoil {
         if ledger > env.ledger().sequence() {
             panic_with_error!(&env, Error::FutureLedger);
         }
+        // One live booking per transfer event. A struck-out one may be replaced.
         let bkey = Key::Booking(tx_hash.clone(), event_index);
-        if env.storage().persistent().has(&bkey) {
-            panic_with_error!(&env, Error::AlreadyBooked);
+        if let Some(old) = env.storage().persistent().get::<_, Booking>(&bkey) {
+            if !old.voided {
+                panic_with_error!(&env, Error::AlreadyBooked);
+            }
         }
 
         // The books can never claim more than the contract really received.
@@ -356,6 +399,8 @@ impl Counterfoil {
                 invoice_id,
                 matched,
                 refunded: false,
+                booked_at: env.ledger().sequence(),
+                voided: false,
             },
         );
         Booked {
@@ -390,16 +435,81 @@ impl Counterfoil {
         Withdrawn { token, to, amount }.publish(&env);
     }
 
-    /// Send an unmatched deposit back to its sender. Anyone may call this:
-    /// the destination is fixed by the booking.
+    /// Strike out a booking whose money is still in the contract. Owner only.
+    ///
+    /// This is the answer to a recorder that booked a deposit under a false
+    /// sender, number or amount: the booking stops counting, its refund is
+    /// blocked for good, and the same transfer event can be booked again. The
+    /// strike-out is an entry in the hash chain, so it is as public as the
+    /// booking.
+    ///
+    /// A booking that was matched to an invoice is taken off that invoice
+    /// again. That is refused once the owner has withdrawn so much that the
+    /// remaining matched bookings no longer cover it.
+    pub fn void(env: Env, tx_hash: BytesN<32>, event_index: u32) {
+        owner(&env).require_auth();
+        let bkey = Key::Booking(tx_hash.clone(), event_index);
+        let mut b: Booking = match env.storage().persistent().get(&bkey) {
+            Some(b) => b,
+            None => panic_with_error!(&env, Error::NoBooking),
+        };
+        if b.refunded || b.voided {
+            panic_with_error!(&env, Error::NotVoidable);
+        }
+        let mut t = totals(&env, &b.token);
+        if b.matched {
+            // What the owner already took out must stay covered by the
+            // matched bookings that remain.
+            if t.matched - b.amount < t.withdrawn {
+                panic_with_error!(&env, Error::NotVoidable);
+            }
+            t.matched -= b.amount;
+            let ikey = Key::Invoice(b.invoice_id);
+            let mut inv: Invoice = env.storage().persistent().get(&ikey).unwrap();
+            inv.paid -= b.amount;
+            inv.payments -= 1;
+            if b.ledger > inv.due_ledger {
+                inv.paid_late -= b.amount;
+            }
+            put(&env, &ikey, &inv);
+        }
+        t.booked -= b.amount;
+        put(&env, &Key::Totals(b.token.clone()), &t);
+        b.voided = true;
+        put(&env, &bkey, &b);
+
+        let s = env.storage().instance();
+        let seq: u64 = s.get::<_, u64>(&Key::Count).unwrap() + 1;
+        let prev: BytesN<32> = s.get(&Key::Head).unwrap();
+        let head = chain_void(&env, &prev, &tx_hash, event_index, b.seq);
+        s.set(&Key::Count, &seq);
+        s.set(&Key::Head, &head);
+        bump_instance(&env);
+        Voided {
+            invoice_id: b.invoice_id,
+            seq,
+            booking_seq: b.seq,
+            tx_hash,
+            event_index,
+            head,
+        }
+        .publish(&env);
+    }
+
+    /// Send an unmatched deposit back to the sender named in its booking,
+    /// once `refund_delay` ledgers have passed since it was booked. Anyone
+    /// may call this: the destination is fixed by the booking.
     pub fn refund(env: Env, tx_hash: BytesN<32>, event_index: u32) {
         let bkey = Key::Booking(tx_hash.clone(), event_index);
         let mut b: Booking = match env.storage().persistent().get(&bkey) {
             Some(b) => b,
             None => panic_with_error!(&env, Error::NoBooking),
         };
-        if b.matched || b.refunded {
+        if b.matched || b.refunded || b.voided {
             panic_with_error!(&env, Error::NotRefundable);
+        }
+        if env.ledger().sequence() < b.booked_at.saturating_add(refund_delay(&env)) {
+            panic_with_error!(&env, Error::TooEarly);
         }
         b.refunded = true;
         put(&env, &bkey, &b);
@@ -460,7 +570,7 @@ impl Counterfoil {
         env.storage().instance().get(&Key::Head).unwrap()
     }
 
-    /// Number of bookings made so far.
+    /// Number of entries in the hash chain: bookings plus strike-outs.
     pub fn count(env: Env) -> u64 {
         env.storage().instance().get(&Key::Count).unwrap()
     }
@@ -477,6 +587,15 @@ impl Counterfoil {
     pub fn recorder(env: Env) -> Address {
         env.storage().instance().get(&Key::Recorder).unwrap()
     }
+
+    /// Ledgers a refund has to wait after the booking.
+    pub fn refund_delay(env: Env) -> u32 {
+        refund_delay(&env)
+    }
+}
+
+fn refund_delay(env: &Env) -> u32 {
+    env.storage().instance().get(&Key::RefundDelay).unwrap()
 }
 
 fn owner(env: &Env) -> Address {
@@ -524,6 +643,26 @@ fn chain(
     b.extend_from_array(&amount.to_be_bytes());
     b.append(&token.clone().to_xdr(env));
     b.append(&from.clone().to_xdr(env));
+    env.crypto().sha256(&b).to_bytes()
+}
+
+/// A strike-out is a chain entry of its own shape (80 bytes, never the length
+/// of a booking entry):
+/// next = SHA-256( prev(32) | "void" | tx_hash(32) | event_index(u32 BE)
+///                 | booking_seq(u64 BE) )
+fn chain_void(
+    env: &Env,
+    prev: &BytesN<32>,
+    tx_hash: &BytesN<32>,
+    event_index: u32,
+    booking_seq: u64,
+) -> BytesN<32> {
+    let mut b = Bytes::new(env);
+    b.extend_from_array(&prev.to_array());
+    b.extend_from_array(b"void");
+    b.extend_from_array(&tx_hash.to_array());
+    b.extend_from_array(&event_index.to_be_bytes());
+    b.extend_from_array(&booking_seq.to_be_bytes());
     env.crypto().sha256(&b).to_bytes()
 }
 
