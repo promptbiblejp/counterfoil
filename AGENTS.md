@@ -14,9 +14,10 @@ Other commands:
 | Command | What it does |
 | --- | --- |
 | `npm run verify` | Re-checks the live contract's books against the public transfer events. Prints `RESULT MATCH`. If the public RPC is busy it asks again by itself; if it still cannot read, it prints `COULD NOT CHECK` and exits with code 3 (a mismatch is code 2). |
-| `npm test` | 57 tests of the verifier and the tools. No network. |
+| `npm run desk` | A merchant's day on a fresh copy: three invoices, four payments from a second account, bookings, a withdrawal, two refunds. Ends with `RESULT: PASS`. About two minutes, testnet. |
+| `npm test` | 69 tests of the verifier, the tools and the shop desk. No network. |
 | `cargo test` | 54 contract tests. Needs Rust. No network. |
-| `python3 -m http.server 5179` | Serves the dashboard (`/`) and the self-serve page (`/try.html`). |
+| `python3 -m http.server 5179` | Serves the dashboard (`/`), the self-serve page (`/try.html`) and the shop desk (`/shop.html`). |
 
 The same self-serve run is live in the browser: <https://promptbiblejp.github.io/counterfoil/try.html>.
 

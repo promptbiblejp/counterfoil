@@ -8,6 +8,7 @@
   "scripts": {
     "record": "node tools/record.mjs",
     "demo": "node tools/demo.mjs",
+    "desk": "node tools/desk.mjs",
     "verify": "node tools/verify.mjs",
     "archive": "node tools/archive.mjs",
     "test": "node --test"

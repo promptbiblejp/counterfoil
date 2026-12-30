@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Counterfoil — the shop desk</title>
+<meta name="description" content="The merchant's side of Counterfoil: open a shop on testnet, issue an invoice, get its deposit address, book what arrives, withdraw, send strays back. No wallet.">
+<link rel="stylesheet" href="web/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"></span>
+    <h1>Counterfoil</h1>
+  </div>
+  <p class="lede">The shop desk. Issue an invoice, get paid, keep books anyone can re-check.</p>
+  <p class="where"><span class="net">Testnet</span> <a href="./">The live books</a> · <a href="try.html">The guided run</a></p>
+</header>
+
+<main>
+  <section id="closed">
+    <h2>Open a shop</h2>
+    <p>One click gives you a shop of your own on testnet: a throwaway account, funded by friendbot, deploys <b>its own copy</b> of the contract from the same Wasm as the live one. You are its owner and its recorder. A second throwaway account is your <b>test customer</b>, so payments come from another address than yours.</p>
+    <p class="muted">Then you work the desk yourself, in any order: issue invoices, have the customer pay them — in full, in part, or to the wrong place — book what arrived, withdraw what belongs to invoices, send the rest back. Every action is a real testnet transaction.</p>
+    <p>
+      <button id="open" type="button">Open my shop on testnet</button>
+      <span id="opening" class="muted" aria-live="polite"></span>
+    </p>
+  </section>
+
+  <div id="desk" hidden>
+    <section class="audit" aria-live="polite">
+      <div id="stamp" class="stamp checking">Checking…</div>
+      <div class="audit-text">
+        <h2>Your shop</h2>
+        <ul id="shop-facts" class="plain"></ul>
+        <p id="status" class="working" aria-live="polite"></p>
+        <p id="error" class="problem" hidden></p>
+      </div>
+    </section>
+
+    <section>
+      <h2>Money</h2>
+      <div id="money" class="stats"></div>
+      <p><button id="withdraw" type="button" disabled>Withdraw</button> <span class="muted">Only money booked against an invoice can leave to the owner. The contract refuses anything more.</span></p>
+    </section>
+
+    <section>
+      <h2>New invoice</h2>
+      <form id="issue" class="form">
+        <label>Amount, XLM <input id="amount" name="amount" inputmode="decimal" autocomplete="off" placeholder="12.5" required></label>
+        <label class="wide">For <input id="note" name="note" maxlength="120" autocomplete="off" placeholder="Order 1001 — two bags of coffee"></label>
+        <label>Due in
+          <select id="hours" name="hours">
+            <option value="1">1 hour</option>
+            <option value="24" selected>1 day</option>
+            <option value="168">7 days</option>
+            <option value="720">30 days</option>
+          </select>
+        </label>
+        <button type="submit">Issue invoice</button>
+      </form>
+      <p class="muted">The invoice gets a number and its own deposit address. Only the SHA-256 of the “For” line goes on chain; the text stays in this tab.</p>
+    </section>
+
+    <section>
+      <h2>Arrivals <span id="arrivals-count" class="muted"></span></h2>
+      <p class="muted">Token transfers to your contract that are not in the books yet, read from the token contract's own events. Booking copies an event into the contract exactly as it was published; the desk tells you first what the contract will do with it.</p>
+      <ul id="inbox" class="plain"></ul>
+      <p><button id="book-all" type="button" hidden>Book all</button></p>
+    </section>
+
+    <section>
+      <h2>Invoices</h2>
+      <div id="invoices"></div>
+    </section>
+
+    <section>
+      <h2>Held deposits</h2>
+      <p class="muted">Booked, but they matched no invoice. You cannot withdraw them. They can only go back to the address they came from, once a waiting time has passed. <span id="delay"></span></p>
+      <ul id="loose" class="plain"></ul>
+      <p><button id="stray" type="button" class="ghost">Have the test customer send 1 XLM with no invoice number</button></p>
+    </section>
+
+    <section>
+      <h2>What happened</h2>
+      <ol id="log" class="log"></ol>
+      <p><button id="close" type="button" class="ghost">Close this shop and forget its keys</button></p>
+    </section>
+  </div>
+
+  <section>
+    <h2>Prefer a terminal?</h2>
+    <p class="muted">A full day at the desk, from a clone: three invoices, four payments, bookings, a withdrawal, two refunds. No keys, no configuration.</p>
+    <pre>git clone https://github.com/promptbiblejp/counterfoil && cd counterfoil
+npm install
+npm run desk</pre>
+  </section>
+</main>
+
+<footer>
+  <p>This page creates two throwaway testnet keys. They stay in this tab and are gone when you close it. Built for Stellar Hacks: Full Orbit.</p>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/@stellar/stellar-sdk@17.4.0/dist/stellar-sdk.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<script type="module" src="web/shop.js"></script>
+</body>
+</html>

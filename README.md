@@ -65,6 +65,44 @@ RESULT: PASS
 
 Steps 7–10 and 14 are simulations the contract rejects; nothing is sent. Step 13 is the one lie the contract cannot see by itself: it cannot read the transfer event, so it has to take the recorder's word for who sent a deposit (see *What the contract can and cannot guarantee*). Steps 14–19 are the answer: the public replay shows the lie at once, the refund it was after has to wait, the owner strikes the booking out, and the money goes back to the address the transfer really came from. A run from 30 December: contract [`CCKJS46W…7LTB`](https://stellar.expert/explorer/testnet/contract/CCKJS46WBDQBEZEXR4EAIVATZPI6SI33BSPLH37FKQNGZH6BBNDO7LTB), deployed in [`d89429c4…265ee6`](https://stellar.expert/explorer/testnet/tx/d89429c477547331f36502c4a5a24885b24d5786270091adcb019ff13d265ee6), the false booking in [`2a6ff3df…b762c9`](https://stellar.expert/explorer/testnet/tx/2a6ff3df150a24c0412912f63d655c166e156ceb18e9275d58e8525e36b762c9), the strike-out in [`3bcd6b49…dca025`](https://stellar.expert/explorer/testnet/tx/3bcd6b4927201b05809f678d508cc299d247d709b590470e972b3b5a61dca025), the refund of those 2 XLM to their real sender in [`dc7e0b74…690bb4`](https://stellar.expert/explorer/testnet/tx/dc7e0b740ec6da54aa54dd6172c4835f0727f37ba0e65fd807f0fe4046690bb4).
 
+## The shop desk
+
+The run above is a script. The desk is the merchant's side, worked by hand: <https://promptbiblejp.github.io/counterfoil/shop.html>
+
+One click opens a shop of your own on testnet (your own copy of the contract, same Wasm) and funds a second throwaway account as your **test customer**, so payments come from another address than the owner's. Then, in any order:
+
+- **Issue an invoice**: amount, a line saying what it is for, and when it is due. You get its number, its `W...` deposit address and a QR code. Only the SHA-256 of the "for" line goes on chain.
+- **Take payments**: the customer pays in full, pays half, pays an invoice you cancelled, or sends money with no number at all. Each is a plain token transfer.
+- **Arrivals**: the desk lists transfers that are not in the books yet, read from the token contract's own events, and says what booking each one will do *before* you book it: "credits invoice No. 3: paid", or "holds the money for its sender: invoice No. 2 is cancelled".
+- **Withdraw** what was booked against invoices. **Send back** what matched none, once the waiting time is over; press it early and the contract's refusal (`#12 TooEarly`) is shown as it is.
+- A stamp at the top re-checks the books after every action, and a link opens the read-only dashboard on your shop, the page a customer or auditor would use.
+
+The same day at the desk from a terminal, with every amount asserted:
+
+```sh
+npm run desk
+```
+
+```text
+ 1. Two throwaway accounts: shop GCBNLL…, customer GA64I6…
+ 2. Shop opened: CCA2DBT5G2DWRNMFOXPDRK3CCMS57URKDMPETYHD3BEMR5TIPDATYXET (refunds wait 12 ledgers)
+ 3. Three invoices issued. No. 1 pays to WCA2DBT5G2DWRNMFOXPDRK3CCMS57URKDMPETYHD3BEMR5TIPDATYAAAAAAAAAAAAEZDK
+ 4. Invoice No. 3 cancelled before anyone paid it
+ 5. Customer sent four plain transfers: 12.5 to No. 1, 15 to No. 2, 1 with no number, 3 to the cancelled No. 3
+ 6. Inbox shows 4 arrivals (31.5 XLM): No. 1 → Paid · No. 2 → Partial · held: it carries no invoice number · held: invoice No. 3 is cancelled
+ 7. All four booked. No. 1 Paid, No. 2 Partial, No. 3 Cancelled; 27.5 XLM can be withdrawn, 4 XLM can only go back
+ 8. Owner asks for 27.5000001 XLM: REFUSED (#7 NotWithdrawable)
+ 9. Owner withdraws 27.5 XLM
+10. Sending a held deposit back at once: REFUSED (#12 TooEarly)
+11. After the wait, 4 XLM went back to the customer. The contract holds 0 XLM
+
+Books:  4 transfers, 4 chain entries, head 5380b56723f9c9b2… — BOOKS MATCH
+
+RESULT: PASS
+```
+
+(Transaction links are printed under each step; they are left out here. That shop is still on testnet: [`CCA2DBT5…TYXET`](https://stellar.expert/explorer/testnet/contract/CCA2DBT5G2DWRNMFOXPDRK3CCMS57URKDMPETYHD3BEMR5TIPDATYXET).)
+
 ## The problem
 
 A merchant who takes payments on Stellar has to know *which invoice* each incoming payment is for. Classic accounts solve this with memos or muxed `M...` accounts. Contracts could not: a payment to a `C...` address carried nothing that says what it was for, so a contract that collects payments needed a custom `pay(invoice_id)` function that ordinary wallets and exchanges cannot call.
@@ -195,7 +233,7 @@ Needs the Stellar CLI (30 or newer) and Rust with the `wasm32v1-none` target.
 
 ```sh
 cargo test                      # 54 contract tests, incl. 400 random steps that must keep the books equal to the money
-npm test                        # 57 tests of the verifier and the tools, incl. a lying recorder, a busy RPC and fake transfer events
+npm test                        # 69 tests of the verifier, the tools and the shop desk, incl. a lying recorder, a busy RPC and fake transfer events
 bash scripts/deploy-testnet.sh  # builds, deploys, writes counterfoil.json (REFUND_DELAY=360 ledgers by default)
 ```
 
@@ -236,8 +274,9 @@ payer ──transfer(to = W(contract, 7))──▶ token contract ──▶ bala
 - `tools/core.mjs` — shared logic: reading events, the hash chain, the audit. Used by the CLI and the web page alike.
 - `tools/record.mjs` — the recorder. `tools/verify.mjs` — the verifier.
 - `tools/flow.mjs` — the self-serve run on a fresh copy of the contract, including the false booking and its correction. `tools/demo.mjs` runs it in a terminal, `try.html` in the browser.
+- `tools/shop.mjs` — the shop desk: issue, book, withdraw, send back, and the rule that predicts what a booking will do. `tools/desk.mjs` runs a day at the desk in a terminal, `shop.html` is the desk in the browser.
 - `archive.json` — a saved copy of the events, for when the RPC has dropped them. `tools/archive.mjs` refreshes it.
-- `index.html`, `try.html`, `web/` — the dashboard and the self-serve page.
+- `index.html`, `try.html`, `shop.html`, `web/` — the dashboard, the self-serve page and the shop desk.
 
 Hash chain step, identical in Rust and JavaScript:
 
@@ -259,7 +298,7 @@ Two tests pin both steps to values the live contract produced on testnet.
 - The public testnet RPC keeps about seven days of events. Older ones are read from `archive.json`, a copy saved in this repository, so the replay still starts at the first booking. An altered entry in the archive cannot pass: the hash chain over the bookings and strike-outs has to end at the head stored in the contract, and each booking commits to its transfer's transaction hash, amount, token, sender and invoice. What the archive cannot prove by itself is that an archived transfer happened; for that, open its transaction hash in an explorer or use an archive RPC. The page and the CLI say when they used the archive. Without the file, the verifier reports that the events are outside the RPC window. `node tools/archive.mjs` saves the current events; run it at least once a week.
 - One `getEvents` call on the public RPC scans only about 10,000 ledgers (some 14 hours) and can return an empty page with a cursor, and the RPC refuses requests when it is busy. The tools follow the cursor to the latest ledger, read three stretches at a time and ask again with growing waits when they are refused. Tests cover both.
 - Anyone can deploy a contract that publishes `transfer` events to this address. A transfer counts as a deposit only when its token is one an invoice asks for, or one a booking names; the verifier reports the rest as ignored and the recorder does not book them.
-- `try.html` and `npm run demo` use a throwaway key that plays owner, recorder and payer at once, on a private copy of the contract with a refund delay of 6 ledgers. That shows the rules, not a real merchant; the live contract above has separate owner, recorder and payer accounts and a delay of 360 ledgers.
+- `try.html` and `npm run demo` use a throwaway key that plays owner, recorder and payer at once, on a private copy of the contract with a refund delay of 6 ledgers. That shows the rules, not a real merchant; the live contract above has separate owner, recorder and payer accounts and a delay of 360 ledgers. `shop.html` and `npm run desk` add a separate payer account and a delay of 12 ledgers; owner and recorder are still one throwaway key, kept in the tab's session storage.
 - The payer's wallet must be able to send to a `W...` address. Anything that can build a token `transfer` can (the Stellar CLI and SDKs do today).
 - An overpayment stays on the invoice and is shown as `Overpaid`; returning the difference is up to the owner.
 
