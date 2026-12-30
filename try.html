@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Counterfoil — run it yourself, no wallet</title>
-<meta name="description" content="One click: a throwaway testnet account deploys its own copy of the Counterfoil contract, pays an invoice, tries to cheat the books, and re-checks them.">
+<meta name="description" content="One click: a throwaway testnet account deploys its own copy of the Counterfoil contract, pays an invoice, tries to cheat the books, lies about a sender, and puts it right.">
 <link rel="stylesheet" href="web/style.css">
 </head>
 <body>
@@ -13,7 +13,7 @@
     <span class="mark" aria-hidden="true"></span>
     <h1>Counterfoil</h1>
   </div>
-  <p class="lede">Run the whole thing yourself. No wallet, no install, about a minute.</p>
+  <p class="lede">Run the whole thing yourself. No wallet, no install, under two minutes.</p>
   <p class="where"><span class="net">Testnet</span> <a href="./">Back to the live books</a></p>
 </header>
 
@@ -25,7 +25,8 @@
       <li>an invoice gets its own deposit address, and a plain token transfer pays it;</li>
       <li>the recorder books the transfer — and the contract <b>refuses four ways of cheating</b>;</li>
       <li>the public events are replayed in this page and compared with the contract: <b>books match</b>;</li>
-      <li>then the recorder lies in the one way the contract cannot see, and the same check <b>catches it</b>.</li>
+      <li>then the recorder lies in the one way the contract cannot see — it books a deposit as sent by another address — and the same check <b>catches it</b>;</li>
+      <li>the refund to that address is <b>refused</b>: refunds wait a few ledgers. The owner strikes the false booking out, it is booked again, and the money goes <b>back to the real sender</b>.</li>
     </ol>
     <p class="muted">Every step is a real testnet transaction with a link. The key never leaves this tab and is gone when you close it. Nothing here touches the live contract's books.</p>
     <p>
@@ -43,6 +44,7 @@
     <div class="audit">
       <div id="stamp-honest" class="stamp checking">…</div>
       <div id="stamp-lie" class="stamp checking">…</div>
+      <div id="stamp-fixed" class="stamp checking">…</div>
       <div class="audit-text">
         <h2>Your result</h2>
         <ul id="facts" class="plain"></ul>
