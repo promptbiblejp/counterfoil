@@ -4,7 +4,7 @@
 
 Built for *Stellar Hacks: Full Orbit*. Runs on Stellar testnet.
 
-▶ **Demo video (97 seconds):** https://promptbiblejp.github.io/counterfoil/counterfoil-demo.mp4
+▶ **Demo video (100 seconds):** https://promptbiblejp.github.io/counterfoil/counterfoil-demo.mp4
 
 ## Try it in two minutes
 
