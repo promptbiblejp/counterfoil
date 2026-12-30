@@ -38,6 +38,14 @@ export async function client(cfg, keypair) {
   return sdk.contract.Client.from(opts);
 }
 
+/** The tokens the contract's invoices ask for. Transfers of other "tokens" are not deposits. */
+export async function invoiceTokens(cf, retry = (fn) => fn()) {
+  const last = Number((await retry(() => cf.last_invoice())).result);
+  const ids = Array.from({ length: last }, (_, i) => BigInt(i + 1));
+  const invoices = await Promise.all(ids.map((invoice_id) => retry(() => cf.invoice({ invoice_id }))));
+  return [...new Set(invoices.map((t) => t.result.token))];
+}
+
 /** First ledger worth scanning: the deploy ledger, or the oldest one the RPC still keeps. */
 export async function scanStart(server, cfg) {
   const health = await server.getHealth();

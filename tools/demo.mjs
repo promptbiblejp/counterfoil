@@ -3,9 +3,11 @@
 //
 // Creates a throwaway testnet account, deploys a private copy of the contract
 // (same Wasm as the live one) and runs the whole flow against it: invoice,
-// payment to the muxed address, booking, four cheats the contract refuses, refund,
-// withdrawal, the independent check — and finally a lying recorder that the
-// check catches. Every step prints its transaction. Takes about a minute.
+// payment to the muxed address, booking, four cheats the contract refuses,
+// withdrawal, the independent check — and then a recorder that lies about who
+// sent a deposit: the check catches it, the refund it wants is refused, the
+// owner strikes the booking out, and the money goes back to the real sender.
+// Every step prints its transaction. Takes under two minutes.
 //
 //   npm run demo -- --no-lie     stop after the honest run
 import { loadConfig, sdk } from "./config.mjs";
@@ -24,7 +26,7 @@ function report(s) {
   }
   console.log(`${String(s.n).padStart(2)}. ${mark[s.state]}  ${s.title}`);
   if (notes.length) console.log(notes.splice(0).join("\n"));
-  else if (s.detail) console.log(`             ${s.detail}`);
+  if (s.detail) console.log(`             ${s.detail}`);
   if (s.tx) console.log(`             ${EXPLORER}/tx/${s.tx}`);
 }
 
@@ -34,7 +36,8 @@ try {
   console.log(`\nYour contract:  ${EXPLORER}/contract/${r.contractId}`);
   console.log(`Honest run:     ${r.honest.ok ? "BOOKS MATCH" : "MISMATCH"}`);
   if (r.lied) console.log(`Lying recorder: ${r.lied.ok ? "NOT CAUGHT" : "caught (MISMATCH)"}`);
-  const good = r.honest.ok && (!r.lied || !r.lied.ok);
+  if (r.fixed) console.log(`After the fix:  ${r.fixed.ok ? "BOOKS MATCH" : "MISMATCH"}`);
+  const good = r.honest.ok && (!r.lied || (!r.lied.ok && r.fixed?.ok === true));
   console.log(`\nRESULT: ${good ? "PASS" : "FAIL"}`);
   process.exit(good ? 0 : 1);
 } catch (e) {

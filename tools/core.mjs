@@ -47,6 +47,22 @@ export async function chainNext(sdk, prevHex, e) {
   return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", buf)));
 }
 
+/**
+ * Chain step for a strike-out (the owner's `void`). Must stay identical to
+ * `chain_void()` in lib.rs:
+ *   SHA-256( prev | "void" | tx_hash | event_index u32 | booking_seq u64 )
+ */
+export async function chainVoid(prevHex, e) {
+  const parts = [unhex(prevHex), new TextEncoder().encode("void"), unhex(e.txHash), be(e.eventIndex, 4), be(e.bookingSeq, 8)];
+  const buf = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    buf.set(p, o);
+    o += p.length;
+  }
+  return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", buf)));
+}
+
 /** Deposit address of an invoice: the contract address muxed with the invoice number. */
 export function depositAddress(sdk, contractId, invoiceId) {
   return sdk.encodeMuxedContractAddress(contractId, String(invoiceId));
@@ -60,6 +76,31 @@ const indexOf = (id) => Number(id.split("-")[1]);
 /** Ledger a getEvents cursor ("<toid>-<index>") points at. */
 const cursorLedger = (cursor) => Number(BigInt(cursor.split("-")[0]) >> 32n);
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * True for an answer that means "ask again in a moment": the public RPC's load
+ * limit (-32001 "request exceeded processing limit threshold"), HTTP 429/5xx,
+ * or a dropped connection. Anything else is a real error.
+ */
+export function isBusy(e) {
+  const code = e?.code ?? e?.response?.status ?? e?.status;
+  if (code === -32001 || code === 429 || (code >= 502 && code <= 504)) return true;
+  return /processing limit|rate limit|too many requests|fetch failed|network ?error|failed to fetch|socket hang up|ECONNRESET|ETIMEDOUT|timed? ?out/i.test(String(e?.message ?? e ?? ""));
+}
+
+/** Run `fn`; when the RPC is busy, wait (400 ms, doubling) and ask again, up to `tries` times. */
+export async function patiently(fn, { tries = 6, wait = 400, sleepFn = sleep } = {}) {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (i >= tries || !isBusy(e)) throw e;
+      await sleepFn(wait * 2 ** (i - 1));
+    }
+  }
+}
+
 /**
  * All events matching `filters` from `startLedger` to the tip.
  *
@@ -67,14 +108,17 @@ const cursorLedger = (cursor) => Number(BigInt(cursor.split("-")[0]) >> 32n);
  * public testnet RPC) and can come back empty with a cursor that only says
  * where to go on. A short or empty page therefore does not mean "no more":
  * keep following the cursor until it reaches the latest ledger or stops moving.
+ *
+ * The public RPC refuses requests when it is busy, so every call is retried
+ * and only a few stretches are read at the same time.
  */
-export async function pageEvents(server, startLedger, filters, { span = 10000, parallel = 6 } = {}) {
+export async function pageEvents(server, startLedger, filters, { span = 10000, parallel = 3, retry } = {}) {
   // Follow the cursor from `from` until it has covered every ledger below `until`.
   const scan = async (from, until) => {
     const events = [];
     let req = { startLedger: from, filters, limit: 200 };
     for (;;) {
-      const res = await server.getEvents(req);
+      const res = await patiently(() => server.getEvents(req), retry);
       events.push(...res.events);
       const covered = res.cursor ? cursorLedger(res.cursor) >= Math.min(until - 1, res.latestLedger) : true;
       if (!res.cursor || res.cursor === req.cursor || (res.events.length < 200 && covered)) {
@@ -107,9 +151,45 @@ export async function pageEvents(server, startLedger, filters, { span = 10000, p
 }
 
 /**
+ * One `transfer` event as a deposit, or null when it does not have the shape a
+ * token publishes. Any contract can publish an event with these topics, so a
+ * malformed one must never stop the reader.
+ */
+export function parseDeposit(sdk, ev) {
+  try {
+    const data = sdk.scValToNative(ev.value);
+    // Plain transfer: data is the amount. Muxed destination: {amount, to_muxed_id}.
+    const muxed = typeof data === "object" && data !== null && "amount" in data;
+    const amount = muxed ? data.amount : data;
+    const id = muxed ? data.to_muxed_id : undefined;
+    const from = sdk.scValToNative(ev.topic[1]);
+    if (typeof amount !== "bigint" || amount <= 0n) return null;
+    if (typeof from !== "string" || !/^[GC][A-Z2-7]{55}$/.test(from)) return null;
+    if (id != null && typeof id !== "bigint" && !Number.isSafeInteger(id)) return null;
+    const invoiceId = id == null ? 0n : BigInt(id);
+    if (invoiceId < 0n || invoiceId > 0xffff_ffff_ffff_ffffn) return null;
+    return {
+      txHash: ev.txHash,
+      eventIndex: indexOf(ev.id),
+      ledger: ev.ledger,
+      closedAt: ev.ledgerClosedAt,
+      token: String(ev.contractId),
+      from,
+      amount,
+      invoiceId,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Every token `transfer` event whose destination is the contract, from
  * `startLedger` on. These are emitted by the token contracts, not by
  * Counterfoil, so they are the independent source of truth.
+ *
+ * `malformed` counts events with these topics that no token would publish.
+ * Which contracts count as tokens is decided later, in `audit`.
  */
 export async function readDeposits(sdk, server, contractId, startLedger) {
   const to = sdk.Address.fromString(contractId).toScVal().toXDR("base64");
@@ -120,34 +200,41 @@ export async function readDeposits(sdk, server, contractId, startLedger) {
     { type: "contract", topics: [[t, "*", to, "*"]] },
   ];
   const { events, latestLedger } = await pageEvents(server, startLedger, filters);
-  const deposits = events.map((ev) => {
-    const data = sdk.scValToNative(ev.value);
-    // Plain transfer: data is the amount. Muxed destination: {amount, to_muxed_id}.
-    const muxed = typeof data === "object" && data !== null && "amount" in data;
-    return {
-      txHash: ev.txHash,
-      eventIndex: indexOf(ev.id),
-      ledger: ev.ledger,
-      closedAt: ev.ledgerClosedAt,
-      token: String(ev.contractId),
-      from: sdk.scValToNative(ev.topic[1]),
-      amount: BigInt(muxed ? data.amount : data),
-      invoiceId: muxed && data.to_muxed_id != null ? BigInt(data.to_muxed_id) : 0n,
-    };
-  });
-  return { deposits, latestLedger };
+  const deposits = events.map((ev) => parseDeposit(sdk, ev)).filter(Boolean);
+  return { deposits, latestLedger, malformed: events.length - deposits.length };
 }
 
-/** Counterfoil's own `booked` events from `startLedger` on, oldest first. */
+/**
+ * Counterfoil's own chain entries from `startLedger` on, oldest first: the
+ * `booked` events and the `voided` events (a booking the owner struck out).
+ * A strike-out has `kind: "void"` and names the booking by `bookingSeq`.
+ */
 export async function readBookings(sdk, server, contractId, startLedger) {
+  const booked = sym(sdk, "booked");
+  const voided = sym(sdk, "voided");
   const filters = [
-    { type: "contract", contractIds: [contractId], topics: [[sym(sdk, "booked"), "*"]] },
+    { type: "contract", contractIds: [contractId], topics: [[booked, "*"]] },
+    { type: "contract", contractIds: [contractId], topics: [[voided, "*"]] },
   ];
   const { events } = await pageEvents(server, startLedger, filters);
   return events
     .map((ev) => {
       const d = sdk.scValToNative(ev.value);
+      if (ev.topic[0].toXDR("base64") === voided) {
+        return {
+          kind: "void",
+          seq: BigInt(d.seq),
+          bookingSeq: BigInt(d.booking_seq),
+          txHash: hex(d.tx_hash),
+          eventIndex: Number(d.event_index),
+          invoiceId: BigInt(sdk.scValToNative(ev.topic[1])),
+          head: hex(d.head),
+          bookedInTx: ev.txHash,
+          bookedAtLedger: ev.ledger,
+        };
+      }
       return {
+        kind: "booking",
         seq: BigInt(d.seq),
         txHash: hex(d.tx_hash),
         eventIndex: Number(d.event_index),
@@ -192,7 +279,13 @@ export function withArchive(contractId, live, archive) {
     .map((d) => ({ ...d, amount: BigInt(d.amount), invoiceId: BigInt(d.invoiceId), archived: true }));
   const oldBookings = (archive.bookings ?? [])
     .filter((b) => !haveBooking.has(String(b.seq)))
-    .map((b) => ({ ...b, seq: BigInt(b.seq), amount: BigInt(b.amount), invoiceId: BigInt(b.invoiceId), archived: true }));
+    .map((b) => ({
+      ...b,
+      seq: BigInt(b.seq),
+      invoiceId: BigInt(b.invoiceId),
+      ...(b.kind === "void" ? { bookingSeq: BigInt(b.bookingSeq) } : { amount: BigInt(b.amount) }),
+      archived: true,
+    }));
   return {
     deposits: [...oldDeposits, ...live.deposits].sort((a, b) => a.ledger - b.ledger || a.eventIndex - b.eventIndex),
     bookings: [...oldBookings, ...live.bookings].sort((a, b) => (a.seq < b.seq ? -1 : 1)),
@@ -202,15 +295,55 @@ export function withArchive(contractId, live, archive) {
 
 /**
  * Replay the public record and compare it with the contract's books.
- * Returns { ok, problems[], pending[], checked, head }.
+ *
+ * `bookings` are the chain entries in order: bookings and strike-outs. A
+ * booking the owner struck out no longer counts: it is not compared with the
+ * transfer event, and its deposit is waiting to be booked again.
+ *
+ * Anyone can deploy a contract that publishes "transfer" events to this
+ * address. With `tokens` (the tokens the invoices ask for) such events are set
+ * aside as `foreign` instead of counting as deposits: a transfer counts when
+ * its token is one of `tokens` or is named by a booking in the chain.
+ *
+ * Returns { ok, problems[], pending[], foreign[], checked, head, live[], struck[] }:
+ * `live` are the bookings that count, `struck` the ones that were struck out.
  */
-export async function audit(sdk, { deposits, bookings, onchainHead, onchainCount }) {
+export async function audit(sdk, { deposits: transfers, bookings, onchainHead, onchainCount, tokens }) {
   const problems = [];
+  const known = tokens ? new Set([...tokens, ...bookings.filter((e) => e.kind !== "void").map((b) => b.token)]) : null;
+  const deposits = known ? transfers.filter((d) => known.has(d.token)) : transfers;
+  const foreign = known ? transfers.filter((d) => !known.has(d.token)) : [];
   const real = new Map(deposits.map((d) => [keyOf(d), d]));
+  const isVoid = (e) => e.kind === "void";
+  const bySeq = new Map(bookings.filter((e) => !isVoid(e)).map((b) => [String(b.seq), b]));
+  // Which bookings were struck out, and by which entry.
+  const struckBy = new Map();
+  for (const v of bookings.filter(isVoid)) {
+    const b = bySeq.get(String(v.bookingSeq));
+    if (b && keyOf(b) !== keyOf(v)) problems.push(`entry #${v.seq}: strikes out booking #${v.bookingSeq}, but that booking is for another transfer`);
+    else struckBy.set(String(v.bookingSeq), v);
+  }
+
   const booked = new Set();
+  const live = [];
+  const struck = [];
   let prev = null;
   for (const b of bookings) {
+    if (prev === null && b.seq === 1n) prev = "00".repeat(32);
+    if (prev !== null) {
+      const want = isVoid(b) ? await chainVoid(prev, b) : await chainNext(sdk, prev, b);
+      if (want !== b.head) problems.push(`${isVoid(b) ? "entry" : "booking"} #${b.seq}: hash chain does not link`);
+    }
+    prev = b.head;
+    if (isVoid(b)) continue;
+    const by = struckBy.get(String(b.seq));
+    if (by) {
+      struck.push({ ...b, struckBySeq: by.seq, struckInTx: by.bookedInTx });
+      continue;
+    }
+    if (booked.has(keyOf(b))) problems.push(`booking #${b.seq}: transfer ${keyOf(b)} is booked twice`);
     booked.add(keyOf(b));
+    live.push(b);
     const d = real.get(keyOf(b));
     if (!d) {
       problems.push(`booking #${b.seq}: no transfer event ${keyOf(b)} to this contract`);
@@ -221,12 +354,6 @@ export async function audit(sdk, { deposits, bookings, onchainHead, onchainCount
         }
       }
     }
-    if (prev === null && b.seq === 1n) prev = "00".repeat(32);
-    if (prev !== null) {
-      const want = await chainNext(sdk, prev, b);
-      if (want !== b.head) problems.push(`booking #${b.seq}: hash chain does not link`);
-    }
-    prev = b.head;
   }
   const last = bookings.at(-1);
   if (last) {
@@ -241,8 +368,12 @@ export async function audit(sdk, { deposits, bookings, onchainHead, onchainCount
     ok: problems.length === 0,
     problems,
     pending,
+    foreign,
+    deposits,
     checked: bookings.length,
     fromGenesis,
     head: onchainHead,
+    live,
+    struck,
   };
 }

@@ -4,7 +4,7 @@
 //
 // Works in Node (>= 22) and in the browser: pass in the Stellar SDK module.
 // Used by tools/demo.mjs (`npm run demo`) and by try.html.
-import { readDeposits, readBookings, audit, depositAddress, hex, unhex } from "./core.mjs";
+import { readDeposits, readBookings, audit, depositAddress, hex, unhex, patiently } from "./core.mjs";
 
 export const FRIENDBOT = "https://friendbot.stellar.org";
 export const EXPLORER = "https://stellar.expert/explorer/testnet";
@@ -22,7 +22,16 @@ export const ERRORS = {
   9: "NotRefundable",
   10: "AlreadyCancelled",
   11: "HasPayments",
+  12: "TooEarly",
+  13: "NotVoidable",
 };
+
+/**
+ * Refund delay of the copy deployed by the self-serve run, in ledgers (about
+ * 5 seconds each). Short, so the run stays under two minutes. A real merchant
+ * picks minutes or hours; the live contract's own delay is read from it.
+ */
+export const SANDBOX_REFUND_DELAY = 6;
 
 /** Pull the contract error number out of a simulation or transaction error text. */
 export function contractErrorCode(text) {
@@ -37,19 +46,25 @@ const XLM = 10_000_000n; // stroops
 export function actor(sdk, server, passphrase, keypair) {
   const pk = keypair.publicKey();
   const build = async (op) =>
-    new sdk.TransactionBuilder(await server.getAccount(pk), { fee: "10000", networkPassphrase: passphrase })
+    new sdk.TransactionBuilder(await patiently(() => server.getAccount(pk)), { fee: "10000", networkPassphrase: passphrase })
       .addOperation(op)
       .setTimeout(120)
       .build();
 
   /** Sign and send one operation; resolves once it is in a ledger. */
   async function send(op) {
-    const tx = await server.prepareTransaction(await build(op));
+    const tx = await patiently(async () => server.prepareTransaction(await build(op)));
     tx.sign(keypair);
-    const sent = await server.sendTransaction(tx);
+    // The network may ask to come back later when it is busy.
+    let sent = await patiently(() => server.sendTransaction(tx));
+    for (let i = 0; i < 5 && sent.status === "TRY_AGAIN_LATER"; i++) {
+      await sleep(2000);
+      sent = await patiently(() => server.sendTransaction(tx));
+    }
+    if (sent.status === "TRY_AGAIN_LATER") throw new Error("the network is too busy to take the transaction; run it again in a moment");
     if (sent.status === "ERROR") throw new Error(`transaction ${sent.hash} was rejected by the network`);
     for (let i = 0; i < 60; i++) {
-      const got = await server.getTransaction(sent.hash);
+      const got = await patiently(() => server.getTransaction(sent.hash));
       if (got.status === "SUCCESS") {
         return { hash: sent.hash, ledger: got.ledger, value: got.returnValue ? sdk.scValToNative(got.returnValue) : undefined };
       }
@@ -61,7 +76,7 @@ export function actor(sdk, server, passphrase, keypair) {
 
   /** Simulate only. Returns { ok, value } or { ok: false, code, name, error }. Nothing is sent. */
   async function attempt(op) {
-    const sim = await server.simulateTransaction(await build(op));
+    const sim = await patiently(async () => server.simulateTransaction(await build(op)));
     if (sdk.rpc.Api.isSimulationError(sim)) {
       const code = contractErrorCode(sim.error);
       return { ok: false, code, name: ERRORS[code] ?? "unknown", error: sim.error };
@@ -92,7 +107,7 @@ export function recordArgs(sdk, d) {
 
 /** Wasm hash of a deployed contract, so the copy runs exactly the same code. */
 export async function wasmHashOf(sdk, server, contractId) {
-  const entry = await server.getContractData(contractId, sdk.xdr.ScVal.scvLedgerKeyContractInstance());
+  const entry = await patiently(() => server.getContractData(contractId, sdk.xdr.ScVal.scvLedgerKeyContractInstance()));
   // SDK 17 exposes XDR fields as properties; older ones as methods. Accept both.
   const g = (o, k) => (typeof o[k] === "function" ? o[k]() : o[k]);
   let o = entry.val;
@@ -161,7 +176,8 @@ export async function runSandbox(sdk, cfg, report = () => {}, { keypair = sdk.Ke
     const op = sdk.Operation.createCustomContract({
       address: sdk.Address.fromString(me.pk),
       wasmHash: unhex(wasmHash),
-      constructorArgs: [v.addr(me.pk), v.addr(me.pk)], // you are both owner and recorder
+      // you are both owner and recorder; refunds wait a few ledgers
+      constructorArgs: [v.addr(me.pk), v.addr(me.pk), v.u32(SANDBOX_REFUND_DELAY)],
     });
     const sent = await me.send(op);
     contractId = sent.value;
@@ -193,21 +209,22 @@ export async function runSandbox(sdk, cfg, report = () => {}, { keypair = sdk.Ke
     const out = [];
     for (const d of deposits) {
       const sent = await me.send(me.call(contractId, "record", ...recordArgs(sdk, d)));
-      out.push(`${Number(d.amount) / 1e7} XLM → ${sent.value ? `invoice #${d.invoiceId}` : "unmatched (refundable)"}`);
+      out.push(`${Number(d.amount) / 1e7} XLM → ${sent.value ? `invoice #${d.invoiceId}` : "unmatched (can only be sent back)"}`);
       report({ n, title: "", state: "note", tx: sent.hash, detail: out.at(-1) });
     }
-    return { detail: out.join(" · ") };
+    return {};
   });
 
   const paid = deposits.find((d) => d.invoiceId === 1n);
   const stray = deposits.find((d) => d.invoiceId === 0n);
-  const refuse = async (title, op, want) =>
+  const refuse = async (title, op, want, why) =>
     step(title, async () => {
       const r = await me.attempt(op);
       if (r.ok) throw new Error("the contract accepted it — this should not happen");
       if (r.name !== want) throw new Error(`refused with ${r.name} (#${r.code}), expected ${want}`);
-      return { state: "refused", detail: `contract error #${r.code} ${r.name}` };
+      return { state: "refused", detail: `contract error #${r.code} ${r.name}${why ? ` — ${why}` : ""}` };
     });
+  const refundOp = (d) => me.call(contractId, "refund", v.hash(d.txHash), v.u32(d.eventIndex));
 
   await refuse("Cheat 1: book the same transfer a second time", me.call(contractId, "record", ...recordArgs(sdk, paid)), "AlreadyBooked");
   await refuse(
@@ -220,16 +237,7 @@ export async function runSandbox(sdk, cfg, report = () => {}, { keypair = sdk.Ke
     me.call(contractId, "withdraw", v.addr(xlm), v.addr(me.pk), v.i128(6n * XLM)),
     "NotWithdrawable",
   );
-  await refuse(
-    "Cheat 4: “refund” a payment that settled an invoice",
-    me.call(contractId, "refund", v.hash(paid.txHash), v.u32(paid.eventIndex)),
-    "NotRefundable",
-  );
-
-  await step("Refund the stray deposit — it can only go back to its sender", async () => {
-    const sent = await me.send(me.call(contractId, "refund", v.hash(stray.txHash), v.u32(stray.eventIndex)));
-    return { tx: sent.hash };
-  });
+  await refuse("Cheat 4: “refund” a payment that settled an invoice", refundOp(paid), "NotRefundable");
 
   await step("Owner withdraws the 5 XLM that were booked against the invoice", async () => {
     const sent = await me.send(me.call(contractId, "withdraw", v.addr(xlm), v.addr(me.pk), v.i128(5n * XLM)));
@@ -243,21 +251,74 @@ export async function runSandbox(sdk, cfg, report = () => {}, { keypair = sdk.Ke
     return { detail: `BOOKS MATCH · ${honest.deposits.length} transfers, ${honest.checked} bookings, head ${honest.head.slice(0, 16)}…` };
   });
 
+  /** Refund `d` once its waiting time is over; returns the transaction. */
+  const refundWhenDue = async (d) => {
+    const b = (await me.attempt(me.call(contractId, "booking", v.hash(d.txHash), v.u32(d.eventIndex)))).value;
+    const due = Number(b.booked_at) + SANDBOX_REFUND_DELAY;
+    for (let i = 0; i < 90; i++) {
+      const { sequence } = await patiently(() => server.getLatestLedger());
+      if (sequence >= due) break;
+      await sleep(1500);
+    }
+    return me.send(refundOp(d));
+  };
+
   let lied = null;
+  let fixed = null;
+  const refunded = [];
   if (lie) {
-    await step("Now the recorder lies: 1 more XLM arrives, and it books it under a made-up transfer", async () => {
-      const pay = await me.send(me.call(xlm, "transfer", v.addr(me.pk), v.addr(invoiceAddr), v.i128(1n * XLM)));
-      const real = (await depositsWhen(sdk, server, contractId, startLedger, 3)).find((d) => d.txHash === pay.hash);
-      // The money is real, so the contract's balance rule lets it through. Only the public record can tell.
-      const fake = await me.send(me.call(contractId, "record", ...recordArgs(sdk, { ...real, txHash: "cd".repeat(32) })));
-      return { tx: fake.hash, detail: "the contract accepts it: the amount is backed by real money" };
+    // The one thing the contract cannot check: what the recorder says about an
+    // event the contract cannot read. Here it names another address as the sender.
+    const thief = sdk.Keypair.random().publicKey();
+    let real;
+    await step("Now the recorder lies: 2 more XLM arrive with no number, and it books them as sent by another address", async () => {
+      const pay = await me.send(me.call(xlm, "transfer", v.addr(me.pk), v.addr(contractId), v.i128(2n * XLM)));
+      real = (await depositsWhen(sdk, server, contractId, startLedger, 3)).find((d) => d.txHash === pay.hash);
+      const fake = await me.send(me.call(contractId, "record", ...recordArgs(sdk, { ...real, from: thief })));
+      return { tx: fake.hash, detail: `the contract accepts it: it cannot read the transfer event. Booked sender ${thief.slice(0, 6)}…, real sender ${me.pk.slice(0, 6)}…` };
     });
+    await refuse(
+      "Cheat 5: the liar asks for the “refund” to the address it named",
+      refundOp(real),
+      "TooEarly",
+      `a refund has to wait ${SANDBOX_REFUND_DELAY} ledgers after the booking`,
+    );
     await step("Independent check again — the lie must show up", async () => {
       lied = await check(sdk, server, me, contractId, startLedger);
-      if (lied.ok) throw new Error("the check did not notice the made-up booking");
-      return { state: "caught", detail: `MISMATCH, as it should be · ${lied.problems[0]} · ${lied.pending.length} real deposit left unbooked` };
+      if (lied.ok) throw new Error("the check did not notice the false sender");
+      return { state: "caught", detail: `MISMATCH, as it should be · ${lied.problems[0]}` };
+    });
+    await step("Owner strikes the false booking out", async () => {
+      const sent = await me.send(me.call(contractId, "void", v.hash(real.txHash), v.u32(real.eventIndex)));
+      return { tx: sent.hash, detail: "it no longer counts and can never be refunded; the strike-out is an entry in the hash chain" };
+    });
+    await step("An honest recorder books the same transfer again, with the sender the event names", async () => {
+      const sent = await me.send(me.call(contractId, "record", ...recordArgs(sdk, real)));
+      return { tx: sent.hash };
+    });
+    await step("Independent check a third time", async () => {
+      fixed = await check(sdk, server, me, contractId, startLedger);
+      if (!fixed.ok) throw new Error(`expected a match after the correction, got: ${fixed.problems.join("; ")}`);
+      return { detail: `BOOKS MATCH · ${fixed.live.length} bookings count, ${fixed.struck.length} struck out, head ${fixed.head.slice(0, 16)}…` };
+    });
+    await step("Wait out the delay, then refund both stray deposits — each goes back to the address it came from", async () => {
+      const held = async () => BigInt((await me.attempt(me.call(xlm, "balance", v.addr(contractId)))).value);
+      const before = await held();
+      for (const d of [stray, real]) {
+        const sent = await refundWhenDue(d);
+        refunded.push(sent.hash);
+        report({ n, title: "", state: "note", tx: sent.hash, detail: `${Number(d.amount) / 1e7} XLM → ${d.from.slice(0, 6)}… (the sender in the transfer event)` });
+      }
+      if (before - (await held()) !== 3n * XLM) throw new Error("the contract did not pay out exactly the two stray deposits");
+      return { detail: "3 XLM left the contract, none of it to the address the liar named" };
+    });
+  } else {
+    await step("Wait out the delay, then refund the stray deposit — it goes back to the address it came from", async () => {
+      const sent = await refundWhenDue(stray);
+      refunded.push(sent.hash);
+      return { tx: sent.hash };
     });
   }
 
-  return { account: me.pk, contractId, startLedger, invoiceAddr, honest, lied, steps: n };
+  return { account: me.pk, contractId, startLedger, invoiceAddr, honest, lied, fixed, refunded, steps: n };
 }

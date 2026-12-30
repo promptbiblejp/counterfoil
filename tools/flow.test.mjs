@@ -6,7 +6,7 @@ import * as sdk from "@stellar/stellar-sdk";
 import { ERRORS, actor, contractErrorCode, recordArgs, vals, wasmHashOf } from "./flow.mjs";
 
 const TOKEN = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
-const CONTRACT = "CDZRVOJQYBXYLTL4UEOSO4SSZCIQWYC4F5QA5HHCZNTXCKM2EZGTRDVY";
+const CONTRACT = "CCXF7YUUCV3V7DURO7HDNPXW5HZO6X7Y2M2CUDMXDIHDCZOGDV2CNEKT";
 const PASS = "Test SDF Network ; September 2015";
 
 test("the error table is the same as the contract's Error enum", () => {
@@ -14,7 +14,7 @@ test("the error table is the same as the contract's Error enum", () => {
   const body = src.slice(src.indexOf("pub enum Error {"), src.indexOf("}", src.indexOf("pub enum Error {")));
   const fromRust = Object.fromEntries([...body.matchAll(/^\s*(\w+) = (\d+),/gm)].map((m) => [Number(m[2]), m[1]]));
   assert.deepEqual(ERRORS, fromRust);
-  assert.equal(Object.keys(fromRust).length, 11);
+  assert.equal(Object.keys(fromRust).length, 13);
 });
 
 test("a contract error number is read out of the host's error text", () => {
