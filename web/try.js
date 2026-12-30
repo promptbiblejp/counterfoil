@@ -58,11 +58,13 @@ async function run() {
     // After the lie, a red stamp is the correct outcome.
     $("stamp-lie").className = "stamp bad";
     $("stamp-lie").textContent = r.lied && !r.lied.ok ? "Lie caught" : "Lie missed";
+    stamp("stamp-fixed", r.fixed?.ok === true, "Put right", "Not put right");
     $("facts").replaceChildren(
       el("li", {}, "Your contract: ", el("a", { href: `${EXPLORER}/contract/${r.contractId}`, target: "_blank", rel: "noopener" }, el("code", {}, r.contractId))),
       el("li", {}, `Honest run: ${r.honest.deposits.length} transfers and ${r.honest.checked} bookings replayed, chain head `, el("code", {}, `${r.honest.head.slice(0, 20)}…`)),
-      el("li", {}, "After the lie: ", el("b", {}, r.lied.problems[0]), ` — and ${r.lied.pending.length} real deposit is still unbooked.`),
-      el("li", {}, el("a", { href: `./?contract=${r.contractId}&from=${r.startLedger}` }, "Open the full dashboard on your contract"), " — it shows the same red stamp, computed again from scratch."),
+      el("li", {}, "After the lie: ", el("b", {}, r.lied.problems[0]), ". The refund to that address was refused."),
+      el("li", {}, `After the owner's strike-out: ${r.fixed.live.length} bookings count, ${r.fixed.struck.length} struck out, and the books match again. Both stray deposits went back to the address their transfer came from.`),
+      el("li", {}, el("a", { href: `./?contract=${r.contractId}&from=${r.startLedger}` }, "Open the full dashboard on your contract"), " — it shows the same result and the struck-out booking, computed again from scratch."),
       el("li", { class: "muted" }, `${r.steps} steps in ${Math.round((Date.now() - t0) / 1000)} s. Run it again for a fresh account and a fresh contract.`),
     );
     $("result").scrollIntoView({ block: "nearest" });
