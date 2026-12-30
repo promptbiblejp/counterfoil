@@ -3,6 +3,8 @@
 # Needs: Stellar CLI >= 30, Rust with the wasm32v1-none target.
 # Uses three CLI identities (created and funded by friendbot if missing):
 #   cf-owner (issues invoices, withdraws), cf-recorder (books deposits), cf-payer (demo payer).
+# REFUND_DELAY: ledgers an unmatched deposit waits before it can be sent back
+# (default 360, about 30 minutes). In that time the owner can strike out a false booking.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 NET=${NET:-testnet}
@@ -13,7 +15,7 @@ stellar contract build
 ID=$(stellar contract deploy \
   --wasm target/wasm32v1-none/release/counterfoil.wasm \
   --source cf-owner --network "$NET" \
-  -- --owner cf-owner --recorder cf-recorder)
+  -- --owner cf-owner --recorder cf-recorder --refund_delay "${REFUND_DELAY:-360}")
 LEDGER=$(stellar ledger latest --network "$NET" 2>/dev/null | grep -oE '[0-9]{5,}' | head -1 || true)
 cat > counterfoil.json <<JSON
 {
