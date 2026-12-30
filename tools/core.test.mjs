@@ -331,6 +331,9 @@ const noWait = { sleepFn: async () => {} };
 test("the RPC's load limit and dropped connections mean: ask again", () => {
   assert.equal(isBusy(busy()), true);
   assert.equal(isBusy({ code: -32001, message: "request exceeded processing limit threshold" }), true);
+  // Seen on the public testnet RPC when many simulations are waiting.
+  assert.equal(isBusy({ code: -32004, message: "preflight queue full; retry later" }), true);
+  assert.equal(isBusy(new Error("preflight queue full; retry later")), true);
   assert.equal(isBusy({ response: { status: 429 } }), true);
   assert.equal(isBusy({ response: { status: 503 } }), true);
   assert.equal(isBusy(new TypeError("fetch failed")), true);

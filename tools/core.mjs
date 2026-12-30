@@ -80,13 +80,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * True for an answer that means "ask again in a moment": the public RPC's load
- * limit (-32001 "request exceeded processing limit threshold"), HTTP 429/5xx,
+ * limit (-32001 "request exceeded processing limit threshold"), its full
+ * simulation queue (-32004 "preflight queue full; retry later"), HTTP 429/5xx,
  * or a dropped connection. Anything else is a real error.
  */
 export function isBusy(e) {
   const code = e?.code ?? e?.response?.status ?? e?.status;
-  if (code === -32001 || code === 429 || (code >= 502 && code <= 504)) return true;
-  return /processing limit|rate limit|too many requests|fetch failed|network ?error|failed to fetch|socket hang up|ECONNRESET|ETIMEDOUT|timed? ?out/i.test(String(e?.message ?? e ?? ""));
+  if (code === -32001 || code === -32004 || code === 429 || (code >= 502 && code <= 504)) return true;
+  return /processing limit|queue full|retry later|rate limit|too many requests|fetch failed|network ?error|failed to fetch|socket hang up|ECONNRESET|ETIMEDOUT|timed? ?out/i.test(String(e?.message ?? e ?? ""));
 }
 
 /** Run `fn`; when the RPC is busy, wait (400 ms, doubling) and ask again, up to `tries` times. */
